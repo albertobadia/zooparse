@@ -143,6 +143,27 @@ mod python_bindings {
                         None => Err(PyKeyError::new_err(key_str)),
                     }
                 }
+                ZooType::PackedU8
+                | ZooType::PackedU16
+                | ZooType::PackedU32
+                | ZooType::PackedU64
+                | ZooType::PackedI8
+                | ZooType::PackedI16
+                | ZooType::PackedI32
+                | ZooType::PackedI64
+                | ZooType::PackedF32
+                | ZooType::PackedF64 => {
+                    let index = key
+                        .extract::<usize>(py)
+                        .map_err(|_| PyIndexError::new_err("Array index must be an integer"))?;
+                    let val = value_ref.packed_get(index).map_err(|e| match e {
+                        ZooError::OffsetOutOfBounds(_, _) => {
+                            PyIndexError::new_err("Array index out of range")
+                        }
+                        _ => e.into(),
+                    })?;
+                    zoo_value_to_python(py, &val)
+                }
                 _ => Err(PyRuntimeError::new_err(
                     "Value is not a container (Array or Object)",
                 )),
@@ -162,8 +183,36 @@ mod python_bindings {
                 ZooType::Object => Ok(value_ref.object_len()?),
                 ZooType::String => Ok(value_ref.as_str()?.len()),
                 ZooType::Binary => Ok(value_ref.as_binary()?.len()),
+                ZooType::PackedU8
+                | ZooType::PackedU16
+                | ZooType::PackedU32
+                | ZooType::PackedU64
+                | ZooType::PackedI8
+                | ZooType::PackedI16
+                | ZooType::PackedI32
+                | ZooType::PackedI64
+                | ZooType::PackedF32
+                | ZooType::PackedF64 => Ok(value_ref.packed_len()?),
                 _ => Err(PyRuntimeError::new_err("Value has no length")),
             }
+        }
+
+        fn is_array(&self) -> PyResult<bool> {
+            let reader = self
+                .reader
+                .read()
+                .map_err(|_| PyRuntimeError::new_err("Poisoned lock"))?;
+            let value_ref = ValueRef::new(&reader, self.offset);
+            Ok(value_ref.tag()? == ZooType::Array)
+        }
+
+        fn is_object(&self) -> PyResult<bool> {
+            let reader = self
+                .reader
+                .read()
+                .map_err(|_| PyRuntimeError::new_err("Poisoned lock"))?;
+            let value_ref = ValueRef::new(&reader, self.offset);
+            Ok(value_ref.tag()? == ZooType::Object)
         }
 
         fn keys(&self, _py: Python<'_>) -> PyResult<Vec<String>> {
@@ -326,6 +375,94 @@ mod python_bindings {
             Ok(tx_id)
         }
 
+        fn write_array_offsets(&mut self, offsets: Vec<u64>) -> PyResult<u64> {
+            let writer = self
+                .inner
+                .as_mut()
+                .ok_or_else(|| PyRuntimeError::new_err("Writer already closed"))?;
+            Ok(writer.write_array(&offsets)?)
+        }
+
+        fn write_packed_u8(&mut self, values: Vec<u8>) -> PyResult<u64> {
+            let writer = self
+                .inner
+                .as_mut()
+                .ok_or_else(|| PyRuntimeError::new_err("Writer already closed"))?;
+            Ok(writer.write_packed_u8(&values)?)
+        }
+
+        fn write_packed_u16(&mut self, values: Vec<u16>) -> PyResult<u64> {
+            let writer = self
+                .inner
+                .as_mut()
+                .ok_or_else(|| PyRuntimeError::new_err("Writer already closed"))?;
+            Ok(writer.write_packed_u16(&values)?)
+        }
+
+        fn write_packed_u32(&mut self, values: Vec<u32>) -> PyResult<u64> {
+            let writer = self
+                .inner
+                .as_mut()
+                .ok_or_else(|| PyRuntimeError::new_err("Writer already closed"))?;
+            Ok(writer.write_packed_u32(&values)?)
+        }
+
+        fn write_packed_u64(&mut self, values: Vec<u64>) -> PyResult<u64> {
+            let writer = self
+                .inner
+                .as_mut()
+                .ok_or_else(|| PyRuntimeError::new_err("Writer already closed"))?;
+            Ok(writer.write_packed_u64(&values)?)
+        }
+
+        fn write_packed_i8(&mut self, values: Vec<i8>) -> PyResult<u64> {
+            let writer = self
+                .inner
+                .as_mut()
+                .ok_or_else(|| PyRuntimeError::new_err("Writer already closed"))?;
+            Ok(writer.write_packed_i8(&values)?)
+        }
+
+        fn write_packed_i16(&mut self, values: Vec<i16>) -> PyResult<u64> {
+            let writer = self
+                .inner
+                .as_mut()
+                .ok_or_else(|| PyRuntimeError::new_err("Writer already closed"))?;
+            Ok(writer.write_packed_i16(&values)?)
+        }
+
+        fn write_packed_i32(&mut self, values: Vec<i32>) -> PyResult<u64> {
+            let writer = self
+                .inner
+                .as_mut()
+                .ok_or_else(|| PyRuntimeError::new_err("Writer already closed"))?;
+            Ok(writer.write_packed_i32(&values)?)
+        }
+
+        fn write_packed_i64(&mut self, values: Vec<i64>) -> PyResult<u64> {
+            let writer = self
+                .inner
+                .as_mut()
+                .ok_or_else(|| PyRuntimeError::new_err("Writer already closed"))?;
+            Ok(writer.write_packed_i64(&values)?)
+        }
+
+        fn write_packed_f32(&mut self, values: Vec<f32>) -> PyResult<u64> {
+            let writer = self
+                .inner
+                .as_mut()
+                .ok_or_else(|| PyRuntimeError::new_err("Writer already closed"))?;
+            Ok(writer.write_packed_f32(&values)?)
+        }
+
+        fn write_packed_f64(&mut self, values: Vec<f64>) -> PyResult<u64> {
+            let writer = self
+                .inner
+                .as_mut()
+                .ok_or_else(|| PyRuntimeError::new_err("Writer already closed"))?;
+            Ok(writer.write_packed_f64(&values)?)
+        }
+
         fn __enter__(slf: PyRef<'_, Self>) -> PyRef<'_, Self> {
             slf
         }
@@ -431,6 +568,38 @@ mod python_bindings {
             return Ok(ZooValue::Object(entries?));
         }
 
+        // Packed Types
+        if let Ok(v) = bound.downcast::<PyPackedU8>() {
+            return Ok(ZooValue::PackedU8(v.borrow().0.clone()));
+        }
+        if let Ok(v) = bound.downcast::<PyPackedU16>() {
+            return Ok(ZooValue::PackedU16(v.borrow().0.clone()));
+        }
+        if let Ok(v) = bound.downcast::<PyPackedU32>() {
+            return Ok(ZooValue::PackedU32(v.borrow().0.clone()));
+        }
+        if let Ok(v) = bound.downcast::<PyPackedU64>() {
+            return Ok(ZooValue::PackedU64(v.borrow().0.clone()));
+        }
+        if let Ok(v) = bound.downcast::<PyPackedI8>() {
+            return Ok(ZooValue::PackedI8(v.borrow().0.clone()));
+        }
+        if let Ok(v) = bound.downcast::<PyPackedI16>() {
+            return Ok(ZooValue::PackedI16(v.borrow().0.clone()));
+        }
+        if let Ok(v) = bound.downcast::<PyPackedI32>() {
+            return Ok(ZooValue::PackedI32(v.borrow().0.clone()));
+        }
+        if let Ok(v) = bound.downcast::<PyPackedI64>() {
+            return Ok(ZooValue::PackedI64(v.borrow().0.clone()));
+        }
+        if let Ok(v) = bound.downcast::<PyPackedF32>() {
+            return Ok(ZooValue::PackedF32(v.borrow().0.clone()));
+        }
+        if let Ok(v) = bound.downcast::<PyPackedF64>() {
+            return Ok(ZooValue::PackedF64(v.borrow().0.clone()));
+        }
+
         Err(PyValueError::new_err(format!(
             "Cannot convert Python object to ZooValue: {:?}",
             bound.get_type().name()
@@ -442,11 +611,114 @@ mod python_bindings {
         Ok(env!("CARGO_PKG_VERSION").to_string())
     }
 
+    #[pyclass]
+    struct PyPackedU8(Vec<u8>);
+    #[pyclass]
+    struct PyPackedU16(Vec<u16>);
+    #[pyclass]
+    struct PyPackedU32(Vec<u32>);
+    #[pyclass]
+    struct PyPackedU64(Vec<u64>);
+    #[pyclass]
+    struct PyPackedI8(Vec<i8>);
+    #[pyclass]
+    struct PyPackedI16(Vec<i16>);
+    #[pyclass]
+    struct PyPackedI32(Vec<i32>);
+    #[pyclass]
+    struct PyPackedI64(Vec<i64>);
+    #[pyclass]
+    struct PyPackedF32(Vec<f32>);
+    #[pyclass]
+    struct PyPackedF64(Vec<f64>);
+
+    #[pymethods]
+    impl PyPackedU8 {
+        #[new]
+        fn new(values: Vec<u8>) -> Self {
+            Self(values)
+        }
+    }
+    #[pymethods]
+    impl PyPackedU16 {
+        #[new]
+        fn new(values: Vec<u16>) -> Self {
+            Self(values)
+        }
+    }
+    #[pymethods]
+    impl PyPackedU32 {
+        #[new]
+        fn new(values: Vec<u32>) -> Self {
+            Self(values)
+        }
+    }
+    #[pymethods]
+    impl PyPackedU64 {
+        #[new]
+        fn new(values: Vec<u64>) -> Self {
+            Self(values)
+        }
+    }
+    #[pymethods]
+    impl PyPackedI8 {
+        #[new]
+        fn new(values: Vec<i8>) -> Self {
+            Self(values)
+        }
+    }
+    #[pymethods]
+    impl PyPackedI16 {
+        #[new]
+        fn new(values: Vec<i16>) -> Self {
+            Self(values)
+        }
+    }
+    #[pymethods]
+    impl PyPackedI32 {
+        #[new]
+        fn new(values: Vec<i32>) -> Self {
+            Self(values)
+        }
+    }
+    #[pymethods]
+    impl PyPackedI64 {
+        #[new]
+        fn new(values: Vec<i64>) -> Self {
+            Self(values)
+        }
+    }
+    #[pymethods]
+    impl PyPackedF32 {
+        #[new]
+        fn new(values: Vec<f32>) -> Self {
+            Self(values)
+        }
+    }
+    #[pymethods]
+    impl PyPackedF64 {
+        #[new]
+        fn new(values: Vec<f64>) -> Self {
+            Self(values)
+        }
+    }
+
     #[pymodule]
     fn zooparse_rust_core(m: &Bound<'_, PyModule>) -> PyResult<()> {
         m.add_function(wrap_pyfunction!(get_version, m)?)?;
         m.add_class::<PyZooReader>()?;
         m.add_class::<PyZooWriter>()?;
+
+        m.add_class::<PyPackedU8>()?;
+        m.add_class::<PyPackedU16>()?;
+        m.add_class::<PyPackedU32>()?;
+        m.add_class::<PyPackedU64>()?;
+        m.add_class::<PyPackedI8>()?;
+        m.add_class::<PyPackedI16>()?;
+        m.add_class::<PyPackedI32>()?;
+        m.add_class::<PyPackedI64>()?;
+        m.add_class::<PyPackedF32>()?;
+        m.add_class::<PyPackedF64>()?;
         Ok(())
     }
 }

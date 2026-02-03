@@ -4,28 +4,35 @@ Example 08: Configuration Store
 Practical example: using ZooParse as a configuration store.
 """
 
-from zooparse import ZooReader, ZooWriter
+import zooparse
 
 CONFIG_PATH = "config.zoo"
 
 
 def save_config(config: dict) -> int:
-    writer = ZooWriter(CONFIG_PATH, create=True)
-    offset = writer.write(config)
-    return writer.commit(offset)
+    with zooparse.open(CONFIG_PATH) as zoo:
+        zoo.root = config
+        return zoo.commit()
 
 
 def load_config() -> dict:
-    reader = ZooReader(CONFIG_PATH)
-    return reader.root
+    zoo = zooparse.open(CONFIG_PATH)
+    # Use to_python() to get a native dict copy if needed,
+    # but for read-only access root is fine.
+    # Here we return root directly, which acts like a read-only dict.
+    return zoo.root
 
 
 def update_config(updates: dict) -> int:
-    current = load_config()
+    zoo = zooparse.open(CONFIG_PATH)
+    # Convert to mutable native python dict using to_python()
+    current = zoo.root.to_python()
+
     current.update(updates)
-    writer = ZooWriter(CONFIG_PATH, create=False)
-    offset = writer.write(current)
-    return writer.commit(offset)
+
+    with zooparse.open(CONFIG_PATH) as zoo:
+        zoo.root = current
+        return zoo.commit()
 
 
 default_config = {

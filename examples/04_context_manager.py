@@ -1,21 +1,18 @@
 """
 Example 04: Context Manager
 
-Using ZooWriter with a context manager for automatic cleanup.
+Using ZooParse with a context manager for automatic commit and cleanup.
 """
 
-from zooparse import ZooReader, ZooWriter
+import zooparse
 
 path = "context.zoo"
 
-with ZooWriter(path) as writer:
-    offset = writer.write(
-        {
-            "created_with": "context manager",
-            "items": [1, 2, 3],
-        }
-    )
-    writer.commit(offset)
+with zooparse.open(path) as zoo:
+    zoo.root = {
+        "created_with": "context manager",
+        "items": [1, 2, 3],
+    }
 
-reader = ZooReader(path)
-print("Data:", reader.root)
+zoo = zooparse.open(path)
+print("Data:", zoo.root)

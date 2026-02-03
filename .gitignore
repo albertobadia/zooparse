@@ -12,3 +12,4 @@ wheels/
 # Rust-generated files
 /target
 *.so
+*.zoo

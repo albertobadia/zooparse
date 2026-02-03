@@ -388,6 +388,91 @@ impl<'a> ValueRef<'a> {
         Ok(keys)
     }
 
+    pub fn packed_len(&self) -> Result<usize> {
+        let tag = self.tag()?;
+        if !matches!(
+            tag,
+            ZooType::PackedU8
+                | ZooType::PackedU16
+                | ZooType::PackedU32
+                | ZooType::PackedU64
+                | ZooType::PackedI8
+                | ZooType::PackedI16
+                | ZooType::PackedI32
+                | ZooType::PackedI64
+                | ZooType::PackedF32
+                | ZooType::PackedF64
+        ) {
+            return Err(ZooError::InvalidTag(tag as u8));
+        }
+        Ok(self.read_u64_at(self.offset as usize + 8)? as usize)
+    }
+
+    pub fn packed_get(&self, index: usize) -> Result<ZooValue> {
+        let len = self.packed_len()?;
+        if index >= len {
+            return Err(ZooError::OffsetOutOfBounds(index as u64, len as u64));
+        }
+
+        // Data starts after header (16 bytes)
+        let data_start = self.offset as usize + 16;
+        let bytes = self.reader.bytes();
+        // Assuming packed_len has validated the tag, but we need it to know element size and type
+        let tag = self.tag()?;
+
+        match tag {
+            ZooType::PackedU8 => {
+                let pos = data_start + index;
+                Ok(ZooValue::U8(bytes[pos]))
+            }
+            ZooType::PackedU16 => {
+                let pos = data_start + index * 2;
+                let val = u16::from_le_bytes(bytes[pos..pos + 2].try_into().unwrap());
+                Ok(ZooValue::U16(val))
+            }
+            ZooType::PackedU32 => {
+                let pos = data_start + index * 4;
+                let val = u32::from_le_bytes(bytes[pos..pos + 4].try_into().unwrap());
+                Ok(ZooValue::U32(val))
+            }
+            ZooType::PackedU64 => {
+                let pos = data_start + index * 8;
+                let val = u64::from_le_bytes(bytes[pos..pos + 8].try_into().unwrap());
+                Ok(ZooValue::U64(val))
+            }
+            ZooType::PackedI8 => {
+                let pos = data_start + index;
+                Ok(ZooValue::I8(bytes[pos] as i8))
+            }
+            ZooType::PackedI16 => {
+                let pos = data_start + index * 2;
+                let val = i16::from_le_bytes(bytes[pos..pos + 2].try_into().unwrap());
+                Ok(ZooValue::I16(val))
+            }
+            ZooType::PackedI32 => {
+                let pos = data_start + index * 4;
+                let val = i32::from_le_bytes(bytes[pos..pos + 4].try_into().unwrap());
+                Ok(ZooValue::I32(val))
+            }
+            ZooType::PackedI64 => {
+                let pos = data_start + index * 8;
+                let val = i64::from_le_bytes(bytes[pos..pos + 8].try_into().unwrap());
+                Ok(ZooValue::I64(val))
+            }
+            ZooType::PackedF32 => {
+                let pos = data_start + index * 4;
+                let val = f32::from_le_bytes(bytes[pos..pos + 4].try_into().unwrap());
+                Ok(ZooValue::F32(val))
+            }
+            ZooType::PackedF64 => {
+                let pos = data_start + index * 8;
+                let val = f64::from_le_bytes(bytes[pos..pos + 8].try_into().unwrap());
+                Ok(ZooValue::F64(val))
+            }
+            _ => Err(ZooError::InvalidTag(tag as u8)),
+        }
+    }
+
     pub fn to_value(&self) -> Result<ZooValue> {
         self.convert_with_depth(0)
     }

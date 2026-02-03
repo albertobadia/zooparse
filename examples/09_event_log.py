@@ -7,29 +7,32 @@ Each transaction is a new event, preserving full history.
 
 from datetime import datetime
 
-from zooparse import ZooReader, ZooWriter
+import zooparse
 
 LOG_PATH = "events.zoo"
 
 
 def log_event(event_type: str, data: dict) -> int:
-    try:
-        writer = ZooWriter(LOG_PATH, create=False)
-    except Exception:
-        writer = ZooWriter(LOG_PATH, create=True)
-
-    event = {
-        "type": event_type,
-        "timestamp": datetime.now().isoformat(),
-        "data": data,
-    }
-    offset = writer.write(event)
-    return writer.commit(offset)
+    # Use manual commit to capture transaction ID easily
+    # Or rely on property after context, but explicit is clear.
+    with zooparse.open(LOG_PATH) as zoo:
+        event = {
+            "type": event_type,
+            "timestamp": datetime.now().isoformat(),
+            "data": data,
+        }
+        zoo.root = event
+        # commit returns the new tx id.
+        # Calling commit() inside with block is fine, __exit__ will see
+        # nothing pending and do nothing.
+        return zoo.commit()
 
 
 def get_latest_event() -> dict:
-    reader = ZooReader(LOG_PATH)
-    return reader.root
+    zoo = zooparse.open(LOG_PATH, create=False)
+    # Return as dict using to_python for display
+    # (Or just return lazy ref, print handles it)
+    return zoo.root
 
 
 tx = log_event("user.login", {"user_id": 123, "ip": "192.168.1.1"})
@@ -43,5 +46,5 @@ print(f"Event logged: tx={tx}")
 
 print(f"\nLatest event: {get_latest_event()}")
 
-reader = ZooReader(LOG_PATH)
-print(f"Total transactions: {reader.transaction_id}")
+zoo = zooparse.open(LOG_PATH)
+print(f"Total transactions: {zoo.transaction_id}")

@@ -4,11 +4,9 @@ Example 02: Primitive Types
 Demonstrates all supported primitive types in ZooParse.
 """
 
-from zooparse import ZooReader, ZooWriter
+import zooparse
 
 path = "primitives.zoo"
-
-writer = ZooWriter(path)
 
 data = {
     "null_value": None,
@@ -22,11 +20,13 @@ data = {
     "unicode": "日本語 🎉 émoji",
 }
 
-offset = writer.write(data)
-writer.commit(offset)
+with zooparse.open(path) as zoo:
+    zoo.root = data
 
-reader = ZooReader(path)
-root = reader.root
+zoo = zooparse.open(path)
+root = zoo.root
 
-for key, value in root.items():
+# PyValueRef does not support .items(), iterate keys instead
+for key in root.keys():
+    value = root[key]
     print(f"{key}: {value} (type: {type(value).__name__})")

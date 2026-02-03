@@ -79,12 +79,10 @@ impl ZooWriter {
         let previous_footer_offset = file_size - FOOTER_SIZE as u64;
         let transaction_id = footer.transaction_id;
 
-        file.seek(SeekFrom::End(-(FOOTER_SIZE as i64)))?;
-
         Ok(Self {
             file,
             buffer: Vec::new(),
-            base_offset: previous_footer_offset,
+            base_offset: file_size,
             previous_footer_offset,
             transaction_id,
         })

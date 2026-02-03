@@ -4,13 +4,12 @@ Example 01: Hello World - Basic file creation and reading
 This is the simplest possible example of ZooParse.
 """
 
-from zooparse import ZooReader, ZooWriter
+import zooparse
 
 path = "hello.zoo"
 
-writer = ZooWriter(path)
-offset = writer.write({"message": "Hello, World!"})
-writer.commit(offset)
+with zooparse.open(path) as zoo:
+    zoo.root = {"message": "Hello, World!"}
 
-reader = ZooReader(path)
-print(reader.root)
+zoo = zooparse.open(path)
+print(zoo.root)

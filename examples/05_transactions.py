@@ -5,24 +5,25 @@ Demonstrates the append-only nature of ZooParse with multiple commits.
 Each commit creates a new transaction without overwriting previous data.
 """
 
-from zooparse import ZooReader, ZooWriter
+import zooparse
 
 path = "transactions.zoo"
 
-writer = ZooWriter(path)
+# ZooParse.open automatically handles creation and appending
+zoo = zooparse.open(path)
 
-offset1 = writer.write({"version": 1, "data": "initial"})
-tx1 = writer.commit(offset1)
+zoo.root = {"version": 1, "data": "initial"}
+tx1 = zoo.commit()
 print(f"Transaction 1: {tx1}")
 
-offset2 = writer.write({"version": 2, "data": "updated"})
-tx2 = writer.commit(offset2)
+zoo.root = {"version": 2, "data": "updated"}
+tx2 = zoo.commit()
 print(f"Transaction 2: {tx2}")
 
-offset3 = writer.write({"version": 3, "data": "final"})
-tx3 = writer.commit(offset3)
+zoo.root = {"version": 3, "data": "final"}
+tx3 = zoo.commit()
 print(f"Transaction 3: {tx3}")
 
-reader = ZooReader(path)
-print(f"\nCurrent transaction ID: {reader.transaction_id}")
-print(f"Current data: {reader.root}")
+print(f"\nCurrent transaction ID: {zoo.transaction_id}")
+print(f"Current data: {zoo.root}")
+zoo.close()

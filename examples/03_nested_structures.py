@@ -4,11 +4,9 @@ Example 03: Arrays and Nested Structures
 Demonstrates arrays and nested data structures.
 """
 
-from zooparse import ZooReader, ZooWriter
+import zooparse
 
 path = "nested.zoo"
-
-writer = ZooWriter(path)
 
 data = {
     "simple_array": [1, 2, 3, 4, 5],
@@ -23,11 +21,11 @@ data = {
     },
 }
 
-offset = writer.write(data)
-writer.commit(offset)
+with zooparse.open(path) as zoo:
+    zoo.root = data
 
-reader = ZooReader(path)
-root = reader.root
+zoo = zooparse.open(path)
+root = zoo.root
 
 print("Simple array:", root["simple_array"])
 print("Mixed array:", root["mixed_array"])
