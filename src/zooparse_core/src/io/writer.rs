@@ -19,6 +19,75 @@ fn align_offset(offset: u64) -> u64 {
     }
 }
 
+pub struct BigListBuilder {
+    page_size: usize,
+    levels: Vec<Vec<u64>>,
+    length: u64,
+}
+
+impl BigListBuilder {
+    pub fn new(page_size: usize) -> Self {
+        Self {
+            page_size,
+            levels: vec![Vec::with_capacity(page_size)],
+            length: 0,
+        }
+    }
+
+    pub fn append(&mut self, writer: &mut ZooWriter, item_offset: u64) -> Result<()> {
+        self.levels[0].push(item_offset);
+        self.length += 1;
+
+        if self.levels[0].len() >= self.page_size {
+            self.flush_level(writer, 0)?;
+        }
+        Ok(())
+    }
+
+    fn flush_level(&mut self, writer: &mut ZooWriter, level_idx: usize) -> Result<()> {
+        let buffer = std::mem::replace(
+            &mut self.levels[level_idx],
+            Vec::with_capacity(self.page_size),
+        );
+        let node_offset = writer.write_array(&buffer)?;
+
+        let next_level = level_idx + 1;
+        if next_level >= self.levels.len() {
+            self.levels.push(Vec::with_capacity(self.page_size));
+        }
+
+        self.levels[next_level].push(node_offset);
+        if self.levels[next_level].len() >= self.page_size {
+            self.flush_level(writer, next_level)?;
+        }
+        Ok(())
+    }
+
+    pub fn finish(mut self, writer: &mut ZooWriter) -> Result<u64> {
+        // Flush all levels up to penultimate
+        for i in 0..self.levels.len() - 1 {
+            if !self.levels[i].is_empty() {
+                self.flush_level(writer, i)?;
+            }
+        }
+
+        let root_items = &self.levels[self.levels.len() - 1];
+        let height = (self.levels.len() - 1) as u8;
+
+        let tree_root_offset = if root_items.is_empty() && self.length == 0 {
+            writer.write_array(&[])?
+        } else {
+            writer.write_array(root_items)?
+        };
+
+        writer.write_biglist(self.page_size as u32, height, self.length, tree_root_offset)
+    }
+
+    pub fn length(&self) -> u64 {
+        self.length
+    }
+}
+
 pub struct ZooWriter {
     file: File,
     buffer: Vec<u8>,
@@ -347,6 +416,25 @@ impl ZooWriter {
                 buf.extend(v.to_le_bytes());
             }
         })
+    }
+
+    pub fn write_biglist(
+        &mut self,
+        page_size: u32,
+        height: u8,
+        length: u64,
+        tree_root_offset: u64,
+    ) -> Result<u64> {
+        self.write_padding();
+        let offset = self.current_offset();
+        self.buffer.push(ZooType::BigList as u8);
+        self.buffer.extend([0; 7]); // Padding to align 8
+        self.buffer.extend(page_size.to_le_bytes());
+        self.buffer.push(height);
+        self.buffer.extend([0; 3]); // Padding for 8-byte alignment
+        self.buffer.extend(length.to_le_bytes());
+        self.buffer.extend(tree_root_offset.to_le_bytes());
+        Ok(offset)
     }
 
     fn write_packed<F>(&mut self, tag: ZooType, count: usize, write_values: F) -> Result<u64>

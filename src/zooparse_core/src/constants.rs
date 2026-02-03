@@ -11,3 +11,4 @@ pub const MAX_OBJECT_COUNT: u64 = u32::MAX as u64;
 pub const MAX_PACKED_COUNT: u64 = u32::MAX as u64;
 pub const MAX_FILE_SIZE: u64 = (1 << 48) - 1;
 pub const MAX_NESTING_DEPTH: u8 = 255;
+pub const MAX_ALLOCATION_SIZE: usize = 512 * 1024 * 1024;

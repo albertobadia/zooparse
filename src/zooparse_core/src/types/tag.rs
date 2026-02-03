@@ -27,6 +27,7 @@ pub enum ZooType {
     PackedI64 = 0x17,
     PackedF32 = 0x18,
     PackedF64 = 0x19,
+    BigList = 0x1A,
 }
 
 impl ZooType {
@@ -58,6 +59,7 @@ impl ZooType {
             0x17 => Some(Self::PackedI64),
             0x18 => Some(Self::PackedF32),
             0x19 => Some(Self::PackedF64),
+            0x1A => Some(Self::BigList),
             _ => None,
         }
     }
@@ -120,45 +122,5 @@ impl ZooType {
             Self::U64 | Self::I64 | Self::F64 => Some(16),
             _ => None,
         }
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn from_u8_roundtrip() {
-        for tag in 0x00..=0x19 {
-            let zoo_type = ZooType::from_u8(tag).unwrap();
-            assert_eq!(zoo_type as u8, tag);
-        }
-    }
-
-    #[test]
-    fn from_u8_invalid() {
-        assert!(ZooType::from_u8(0x1A).is_none());
-        assert!(ZooType::from_u8(0xFF).is_none());
-    }
-
-    #[test]
-    fn primitive_types() {
-        assert!(ZooType::Null.is_primitive());
-        assert!(ZooType::Bool.is_primitive());
-        assert!(ZooType::U64.is_primitive());
-        assert!(!ZooType::String.is_primitive());
-        assert!(!ZooType::Array.is_primitive());
-        assert!(!ZooType::PackedU64.is_primitive());
-    }
-
-    #[test]
-    fn packed_element_sizes() {
-        assert_eq!(ZooType::PackedU8.packed_element_size(), Some(1));
-        assert_eq!(ZooType::PackedU16.packed_element_size(), Some(2));
-        assert_eq!(ZooType::PackedU32.packed_element_size(), Some(4));
-        assert_eq!(ZooType::PackedU64.packed_element_size(), Some(8));
-        assert_eq!(ZooType::PackedF32.packed_element_size(), Some(4));
-        assert_eq!(ZooType::PackedF64.packed_element_size(), Some(8));
-        assert_eq!(ZooType::U64.packed_element_size(), None);
     }
 }

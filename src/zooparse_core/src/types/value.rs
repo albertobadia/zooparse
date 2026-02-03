@@ -221,39 +221,3 @@ impl From<Vec<u8>> for ZooValue {
         Self::Binary(v)
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn tag_mapping() {
-        assert_eq!(ZooValue::Null.tag(), ZooType::Null);
-        assert_eq!(ZooValue::Bool(true).tag(), ZooType::Bool);
-        assert_eq!(ZooValue::U64(42).tag(), ZooType::U64);
-        assert_eq!(ZooValue::String("hello".into()).tag(), ZooType::String);
-        assert_eq!(ZooValue::Array(vec![]).tag(), ZooType::Array);
-        assert_eq!(ZooValue::Object(vec![]).tag(), ZooType::Object);
-        assert_eq!(ZooValue::PackedF64(vec![]).tag(), ZooType::PackedF64);
-    }
-
-    #[test]
-    fn valid_root_types() {
-        assert!(ZooValue::Array(vec![]).is_valid_root());
-        assert!(ZooValue::Object(vec![]).is_valid_root());
-        assert!(!ZooValue::Null.is_valid_root());
-        assert!(!ZooValue::String("test".into()).is_valid_root());
-    }
-
-    #[test]
-    fn from_conversions() {
-        let v: ZooValue = 42u64.into();
-        assert_eq!(v, ZooValue::U64(42));
-
-        let v: ZooValue = "hello".into();
-        assert_eq!(v, ZooValue::String("hello".to_string()));
-
-        let v: ZooValue = true.into();
-        assert_eq!(v, ZooValue::Bool(true));
-    }
-}

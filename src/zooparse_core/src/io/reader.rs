@@ -3,7 +3,7 @@ use std::path::Path;
 
 use memmap2::Mmap;
 
-use crate::constants::{FOOTER_SIZE, HEADER_SIZE, MAX_NESTING_DEPTH};
+use crate::constants::{FOOTER_SIZE, HEADER_SIZE, MAX_ALLOCATION_SIZE, MAX_NESTING_DEPTH};
 use crate::error::{Result, ZooError};
 use crate::types::{FileFooter, FileHeader, ZooType, ZooValue};
 
@@ -140,8 +140,7 @@ impl<'a> ValueRef<'a> {
         if off >= bytes.len() {
             return Err(ZooError::OffsetOutOfBounds(self.offset, bytes.len() as u64));
         }
-        ZooType::from_u8(bytes[off])
-            .ok_or(ZooError::InvalidTag(bytes[off]))
+        ZooType::from_u8(bytes[off]).ok_or(ZooError::InvalidTag(bytes[off]))
     }
 
     fn read_u64_at(&self, offset: u64) -> Result<u64> {
@@ -150,9 +149,7 @@ impl<'a> ValueRef<'a> {
         if off + 8 > bytes.len() {
             return Err(ZooError::OffsetOutOfBounds(offset, bytes.len() as u64));
         }
-        Ok(u64::from_le_bytes(
-            bytes[off..off + 8].try_into().unwrap(),
-        ))
+        Ok(u64::from_le_bytes(bytes[off..off + 8].try_into().unwrap()))
     }
 
     pub fn as_null(&self) -> Result<()> {
@@ -288,14 +285,19 @@ impl<'a> ValueRef<'a> {
             return Err(ZooError::InvalidTag(tag as u8));
         }
         let length = self.read_u64_at(self.offset + 8)? as usize;
+        if length > MAX_ALLOCATION_SIZE {
+            return Err(ZooError::AllocationLimitExceeded(
+                length,
+                MAX_ALLOCATION_SIZE,
+            ));
+        }
         let start = self.offset as usize + 16;
         let end = start + length;
         let bytes = self.reader.bytes();
         if end > bytes.len() {
             return Err(ZooError::OutOfBounds(end, bytes.len()));
         }
-        std::str::from_utf8(&bytes[start..end])
-            .map_err(|_| ZooError::InvalidUtf8(self.offset))
+        std::str::from_utf8(&bytes[start..end]).map_err(|_| ZooError::InvalidUtf8(self.offset))
     }
 
     pub fn as_binary(&self) -> Result<&'a [u8]> {
@@ -304,6 +306,12 @@ impl<'a> ValueRef<'a> {
             return Err(ZooError::InvalidTag(tag as u8));
         }
         let length = self.read_u64_at(self.offset + 8)? as usize;
+        if length > MAX_ALLOCATION_SIZE {
+            return Err(ZooError::AllocationLimitExceeded(
+                length,
+                MAX_ALLOCATION_SIZE,
+            ));
+        }
         let start = self.offset as usize + 16;
         let end = start + length;
         let bytes = self.reader.bytes();
@@ -341,7 +349,9 @@ impl<'a> ValueRef<'a> {
 
     pub fn object_get(&self, key: &str) -> Result<Option<ValueRef<'a>>> {
         let len = self.object_len()?;
-        if len == 0 { return Ok(None); }
+        if len == 0 {
+            return Ok(None);
+        }
 
         let entries_start = self.offset + 16;
         let mut left = 0;
@@ -368,6 +378,13 @@ impl<'a> ValueRef<'a> {
 
     pub fn object_keys(&self) -> Result<Vec<&'a str>> {
         let len = self.object_len()?;
+        let alloc_size = len * std::mem::size_of::<&str>();
+        if alloc_size > MAX_ALLOCATION_SIZE {
+            return Err(ZooError::AllocationLimitExceeded(
+                alloc_size,
+                MAX_ALLOCATION_SIZE,
+            ));
+        }
         let mut keys = Vec::with_capacity(len);
         let start = self.offset + 16;
         for i in 0..len {
@@ -398,44 +415,76 @@ impl<'a> ValueRef<'a> {
             ZooType::PackedU8 => Ok(ZooValue::U8(bytes[start + index])),
             ZooType::PackedU16 => {
                 let off = start + index * 2;
-                if off + 2 > bytes.len() { return Err(ZooError::OutOfBounds(off + 2, bytes.len())); }
-                Ok(ZooValue::U16(u16::from_le_bytes(bytes[off..off+2].try_into().unwrap())))
+                if off + 2 > bytes.len() {
+                    return Err(ZooError::OutOfBounds(off + 2, bytes.len()));
+                }
+                Ok(ZooValue::U16(u16::from_le_bytes(
+                    bytes[off..off + 2].try_into().unwrap(),
+                )))
             }
             ZooType::PackedU32 => {
                 let off = start + index * 4;
-                if off + 4 > bytes.len() { return Err(ZooError::OutOfBounds(off + 4, bytes.len())); }
-                Ok(ZooValue::U32(u32::from_le_bytes(bytes[off..off+4].try_into().unwrap())))
+                if off + 4 > bytes.len() {
+                    return Err(ZooError::OutOfBounds(off + 4, bytes.len()));
+                }
+                Ok(ZooValue::U32(u32::from_le_bytes(
+                    bytes[off..off + 4].try_into().unwrap(),
+                )))
             }
             ZooType::PackedU64 => {
                 let off = start + index * 8;
-                if off + 8 > bytes.len() { return Err(ZooError::OutOfBounds(off + 8, bytes.len())); }
-                Ok(ZooValue::U64(u64::from_le_bytes(bytes[off..off+8].try_into().unwrap())))
+                if off + 8 > bytes.len() {
+                    return Err(ZooError::OutOfBounds(off + 8, bytes.len()));
+                }
+                Ok(ZooValue::U64(u64::from_le_bytes(
+                    bytes[off..off + 8].try_into().unwrap(),
+                )))
             }
             ZooType::PackedI8 => Ok(ZooValue::I8(bytes[start + index] as i8)),
             ZooType::PackedI16 => {
                 let off = start + index * 2;
-                if off + 2 > bytes.len() { return Err(ZooError::OutOfBounds(off + 2, bytes.len())); }
-                Ok(ZooValue::I16(i16::from_le_bytes(bytes[off..off+2].try_into().unwrap())))
+                if off + 2 > bytes.len() {
+                    return Err(ZooError::OutOfBounds(off + 2, bytes.len()));
+                }
+                Ok(ZooValue::I16(i16::from_le_bytes(
+                    bytes[off..off + 2].try_into().unwrap(),
+                )))
             }
             ZooType::PackedI32 => {
                 let off = start + index * 4;
-                if off + 4 > bytes.len() { return Err(ZooError::OutOfBounds(off + 4, bytes.len())); }
-                Ok(ZooValue::I32(i32::from_le_bytes(bytes[off..off+4].try_into().unwrap())))
+                if off + 4 > bytes.len() {
+                    return Err(ZooError::OutOfBounds(off + 4, bytes.len()));
+                }
+                Ok(ZooValue::I32(i32::from_le_bytes(
+                    bytes[off..off + 4].try_into().unwrap(),
+                )))
             }
             ZooType::PackedI64 => {
                 let off = start + index * 8;
-                if off + 8 > bytes.len() { return Err(ZooError::OutOfBounds(off + 8, bytes.len())); }
-                Ok(ZooValue::I64(i64::from_le_bytes(bytes[off..off+8].try_into().unwrap())))
+                if off + 8 > bytes.len() {
+                    return Err(ZooError::OutOfBounds(off + 8, bytes.len()));
+                }
+                Ok(ZooValue::I64(i64::from_le_bytes(
+                    bytes[off..off + 8].try_into().unwrap(),
+                )))
             }
             ZooType::PackedF32 => {
                 let off = start + index * 4;
-                if off + 4 > bytes.len() { return Err(ZooError::OutOfBounds(off + 4, bytes.len())); }
-                Ok(ZooValue::F32(f32::from_le_bytes(bytes[off..off+4].try_into().unwrap())))
+                if off + 4 > bytes.len() {
+                    return Err(ZooError::OutOfBounds(off + 4, bytes.len()));
+                }
+                Ok(ZooValue::F32(f32::from_le_bytes(
+                    bytes[off..off + 4].try_into().unwrap(),
+                )))
             }
             ZooType::PackedF64 => {
                 let off = start + index * 8;
-                if off + 8 > bytes.len() { return Err(ZooError::OutOfBounds(off + 8, bytes.len())); }
-                Ok(ZooValue::F64(f64::from_le_bytes(bytes[off..off+8].try_into().unwrap())))
+                if off + 8 > bytes.len() {
+                    return Err(ZooError::OutOfBounds(off + 8, bytes.len()));
+                }
+                Ok(ZooValue::F64(f64::from_le_bytes(
+                    bytes[off..off + 8].try_into().unwrap(),
+                )))
             }
             _ => Err(ZooError::InvalidTag(tag as u8)),
         }
@@ -446,7 +495,7 @@ impl<'a> ValueRef<'a> {
     }
 
     fn convert_with_depth(&self, depth: u8) -> Result<ZooValue> {
-        if depth >= MAX_NESTING_DEPTH {
+        if depth == MAX_NESTING_DEPTH {
             return Err(ZooError::MaxNestingExceeded(depth));
         }
 
@@ -468,6 +517,13 @@ impl<'a> ValueRef<'a> {
             ZooType::Binary => Ok(ZooValue::Binary(self.as_binary()?.to_vec())),
             ZooType::Array => {
                 let len = self.array_len()?;
+                let alloc_size = len * std::mem::size_of::<ZooValue>();
+                if alloc_size > MAX_ALLOCATION_SIZE {
+                    return Err(ZooError::AllocationLimitExceeded(
+                        alloc_size,
+                        MAX_ALLOCATION_SIZE,
+                    ));
+                }
                 let mut items = Vec::with_capacity(len);
                 for i in 0..len {
                     items.push(self.array_get(i)?.convert_with_depth(depth + 1)?);
@@ -476,6 +532,13 @@ impl<'a> ValueRef<'a> {
             }
             ZooType::Object => {
                 let len = self.object_len()?;
+                let alloc_size = len * std::mem::size_of::<(String, ZooValue)>();
+                if alloc_size > MAX_ALLOCATION_SIZE {
+                    return Err(ZooError::AllocationLimitExceeded(
+                        alloc_size,
+                        MAX_ALLOCATION_SIZE,
+                    ));
+                }
                 let mut entries = Vec::with_capacity(len);
                 let start = self.offset + 16;
                 for i in 0..len {
@@ -488,42 +551,69 @@ impl<'a> ValueRef<'a> {
                 }
                 Ok(ZooValue::Object(entries))
             }
-            _ if tag.is_packed() => {
-                match tag {
-                    ZooType::PackedU8 => {
-                        let count = self.packed_len()?;
-                        let start = self.offset as usize + 16;
-                        let bytes = self.reader.bytes();
-                        if start + count > bytes.len() { return Err(ZooError::OutOfBounds(start + count, bytes.len())); }
-                        Ok(ZooValue::PackedU8(bytes[start..start + count].to_vec()))
+            _ if tag.is_packed() => match tag {
+                ZooType::PackedU8 => {
+                    let count = self.packed_len()?;
+                    if count > MAX_ALLOCATION_SIZE {
+                        return Err(ZooError::AllocationLimitExceeded(
+                            count,
+                            MAX_ALLOCATION_SIZE,
+                        ));
                     }
-                    ZooType::PackedI8 => {
-                        let count = self.packed_len()?;
-                        let start = self.offset as usize + 16;
-                        let bytes = self.reader.bytes();
-                        if start + count > bytes.len() { return Err(ZooError::OutOfBounds(start + count, bytes.len())); }
-                        Ok(ZooValue::PackedI8(bytes[start..start + count].iter().map(|&b| b as i8).collect()))
+                    let start = self.offset as usize + 16;
+                    let bytes = self.reader.bytes();
+                    if start + count > bytes.len() {
+                        return Err(ZooError::OutOfBounds(start + count, bytes.len()));
                     }
-                    ZooType::PackedU16 => self.read_packed(2).map(ZooValue::PackedU16),
-                    ZooType::PackedI16 => self.read_packed(2).map(ZooValue::PackedI16),
-                    ZooType::PackedU32 => self.read_packed(4).map(ZooValue::PackedU32),
-                    ZooType::PackedI32 => self.read_packed(4).map(ZooValue::PackedI32),
-                    ZooType::PackedU64 => self.read_packed(8).map(ZooValue::PackedU64),
-                    ZooType::PackedI64 => self.read_packed(8).map(ZooValue::PackedI64),
-                    ZooType::PackedF32 => self.read_packed(4).map(ZooValue::PackedF32),
-                    ZooType::PackedF64 => self.read_packed(8).map(ZooValue::PackedF64),
-                    _ => unreachable!(),
+                    Ok(ZooValue::PackedU8(bytes[start..start + count].to_vec()))
                 }
-            }
+                ZooType::PackedI8 => {
+                    let count = self.packed_len()?;
+                    if count > MAX_ALLOCATION_SIZE {
+                        return Err(ZooError::AllocationLimitExceeded(
+                            count,
+                            MAX_ALLOCATION_SIZE,
+                        ));
+                    }
+                    let start = self.offset as usize + 16;
+                    let bytes = self.reader.bytes();
+                    if start + count > bytes.len() {
+                        return Err(ZooError::OutOfBounds(start + count, bytes.len()));
+                    }
+                    Ok(ZooValue::PackedI8(
+                        bytes[start..start + count]
+                            .iter()
+                            .map(|&b| b as i8)
+                            .collect(),
+                    ))
+                }
+                ZooType::PackedU16 => self.read_packed(2).map(ZooValue::PackedU16),
+                ZooType::PackedI16 => self.read_packed(2).map(ZooValue::PackedI16),
+                ZooType::PackedU32 => self.read_packed(4).map(ZooValue::PackedU32),
+                ZooType::PackedI32 => self.read_packed(4).map(ZooValue::PackedI32),
+                ZooType::PackedU64 => self.read_packed(8).map(ZooValue::PackedU64),
+                ZooType::PackedI64 => self.read_packed(8).map(ZooValue::PackedI64),
+                ZooType::PackedF32 => self.read_packed(4).map(ZooValue::PackedF32),
+                ZooType::PackedF64 => self.read_packed(8).map(ZooValue::PackedF64),
+                _ => unreachable!(),
+            },
             _ => Err(ZooError::InvalidTag(tag as u8)),
         }
     }
 
     fn read_packed<T: Copy + Default>(&self, item_size: usize) -> Result<Vec<T>> {
         let count = self.packed_len()?;
-        if count == 0 { return Ok(Vec::new()); }
-        let start = (self.offset + 16) as usize;
+        if count == 0 {
+            return Ok(Vec::new());
+        }
         let total = count * item_size;
+        if total > MAX_ALLOCATION_SIZE {
+            return Err(ZooError::AllocationLimitExceeded(
+                total,
+                MAX_ALLOCATION_SIZE,
+            ));
+        }
+        let start = (self.offset + 16) as usize;
         let bytes = self.reader.bytes();
         if start + total > bytes.len() {
             return Err(ZooError::OutOfBounds(start + total, bytes.len()));
@@ -533,5 +623,56 @@ impl<'a> ValueRef<'a> {
             let slice = std::slice::from_raw_parts(ptr, count);
             Ok(slice.to_vec())
         }
+    }
+
+    pub fn biglist_meta(&self) -> Result<(u32, u8, u64, u64)> {
+        let tag = self.tag()?;
+        if tag != ZooType::BigList {
+            return Err(ZooError::InvalidTag(tag as u8));
+        }
+        let bytes = self.reader.bytes();
+        let off = self.offset as usize;
+        let page_size = u32::from_le_bytes(bytes[off + 8..off + 12].try_into().unwrap());
+        let height = bytes[off + 12];
+        let length = u64::from_le_bytes(bytes[off + 16..off + 24].try_into().unwrap());
+        let tree_root = u64::from_le_bytes(bytes[off + 24..off + 32].try_into().unwrap());
+        Ok((page_size, height, length, tree_root))
+    }
+
+    pub fn biglist_get(&self, index: u64) -> Result<ValueRef<'a>> {
+        let (page_size, height, length, tree_root_off) = self.biglist_meta()?;
+        if index >= length {
+            return Err(ZooError::OutOfBounds(index as usize, length as usize));
+        }
+
+        let mut curr_off = tree_root_off;
+        let mut remaining_idx = index;
+
+        for h in (1..=height).rev() {
+            let items_per_branch = (page_size as u64).pow(h as u32);
+            let child_idx = remaining_idx / items_per_branch;
+            remaining_idx %= items_per_branch;
+
+            // Resolve curr_off to an array node
+            let node_ref = ValueRef::new(self.reader, curr_off);
+            let node_len = node_ref.array_len()?;
+            if child_idx >= node_len as u64 {
+                return Err(ZooError::OutOfBounds(child_idx as usize, node_len));
+            }
+
+            // Get the next offset
+            let next_item_ref_off = curr_off + 16 + (child_idx * 8);
+            curr_off = self.read_u64_at(next_item_ref_off)?;
+        }
+
+        // Final step: index into the leaf node
+        let leaf_ref = ValueRef::new(self.reader, curr_off);
+        let leaf_len = leaf_ref.array_len()?;
+        if remaining_idx >= leaf_len as u64 {
+            return Err(ZooError::OutOfBounds(remaining_idx as usize, leaf_len));
+        }
+        let final_off_pos = curr_off + 16 + (remaining_idx * 8);
+        let final_item_off = self.read_u64_at(final_off_pos)?;
+        Ok(ValueRef::new(self.reader, final_item_off))
     }
 }

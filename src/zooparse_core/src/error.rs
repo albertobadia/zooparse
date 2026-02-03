@@ -26,6 +26,9 @@ pub enum ZooError {
     #[error("Max nesting depth exceeded ({0} levels)")]
     MaxNestingExceeded(u8),
 
+    #[error("Allocation limit exceeded: requested {0} bytes, limit is {1}")]
+    AllocationLimitExceeded(usize, usize),
+
     #[error("String/Binary length exceeds limit: {0}")]
     LengthExceedsLimit(u64),
 

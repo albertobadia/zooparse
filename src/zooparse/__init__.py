@@ -3,7 +3,6 @@ from __future__ import annotations
 from pathlib import Path
 from typing import Any
 
-from zooparse.structs import ZooBigList
 from zooparse.zooparse_rust_core import (
     PyPackedF32 as PackedF32,
 )
@@ -41,8 +40,45 @@ from zooparse.zooparse_rust_core import (
     PyZooWriter as ZooWriter,
 )
 from zooparse.zooparse_rust_core import (
+    ZooBigList as NativeZooBigList,
+)
+from zooparse.zooparse_rust_core import (
     get_version,
 )
+
+
+class ZooBigList:
+    """
+    A list-like structure for handling massive datasets in ZooParse.
+    Powered by a native Rust backend.
+    """
+
+    def __init__(
+        self,
+        zoo: "ZooParse",
+        page_size: int = 1024,
+    ):
+        self.zoo = zoo
+        self._native = NativeZooBigList(page_size)
+
+    def append(self, item: Any) -> None:
+        """Adds an item to the list."""
+        self._native.append(self.zoo._ensure_writer(), item)
+
+    def commit(self) -> int:
+        """
+        Finalizes the tree structure and commits the new root.
+        Returns the transaction ID.
+        """
+        root_offset = self._native.finish(self.zoo._ensure_writer())
+        return self.zoo.commit(root_offset)
+
+    @property
+    def length(self) -> int:
+        return len(self._native)
+
+    def __len__(self) -> int:
+        return len(self._native)
 
 
 class ZooParse:
@@ -72,20 +108,7 @@ class ZooParse:
     @property
     def root(self) -> Any:
         if self._reader is not None:
-            val = self._reader.root
-            if val is None:
-                return None
-
-            if hasattr(val, "is_object") and val.is_object():
-                return val
-
-            if hasattr(val, "is_array") and val.is_array():
-                return ZooBigList(self, root=val)
-
-            # For basic types, convert to python directly
-            if hasattr(val, "to_python"):
-                return val.to_python()
-            return val
+            return self._reader.root
         return None
 
     @root.setter
@@ -129,6 +152,11 @@ class ZooParse:
         # This works around potential issues with in-place refresh
         self._reader = ZooReader(self._path)
         return tx_id
+
+    def get_at(self, offset: int) -> Any:
+        if self._reader is not None:
+            return self._reader.get_value_at(offset)
+        return None
 
     def close(self) -> None:
         self._reader = None

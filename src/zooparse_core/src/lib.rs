@@ -5,7 +5,7 @@ mod types;
 
 pub use constants::*;
 pub use error::{Result, ZooError};
-pub use io::{ValueRef, ZooReader, ZooWriter};
+pub use io::{BigListBuilder, ValueRef, ZooReader, ZooWriter};
 pub use types::{FileFooter, FileHeader, ZooType, ZooValue};
 
 #[cfg(not(test))]
@@ -91,6 +91,16 @@ mod python_bindings {
                 .map_err(|_| PyRuntimeError::new_err("Poisoned lock"))?;
             Ok(reader.has_trailing_garbage())
         }
+
+        fn get_value_at(&self, offset: u64) -> PyResult<PyObject> {
+            Python::with_gil(|py| {
+                let val_ref = PyValueRef {
+                    reader: self.inner.clone(),
+                    offset,
+                };
+                Ok(val_ref.into_pyobject(py)?.into_any().unbind())
+            })
+        }
     }
 
     #[pyclass]
@@ -103,6 +113,10 @@ mod python_bindings {
     impl PyValueRef {
         fn __repr__(&self) -> PyResult<String> {
             Ok(format!("<ZooValueRef at offset {}>", self.offset))
+        }
+
+        fn offset(&self) -> u64 {
+            self.offset
         }
 
         fn to_python(&self, py: Python<'_>) -> PyResult<PyObject> {
@@ -166,8 +180,14 @@ mod python_bindings {
                     })?;
                     zoo_value_to_python(py, &val)
                 }
+                ZooType::BigList => {
+                    let index = key
+                        .extract::<u64>(py)
+                        .map_err(|_| PyIndexError::new_err("BigList index must be an integer"))?;
+                    self.biglist_get(index, py)
+                }
                 _ => Err(PyRuntimeError::new_err(
-                    "Value is not a container (Array or Object)",
+                    "Value is not a container (Array, Object, or BigList)",
                 )),
             }
         }
@@ -195,6 +215,10 @@ mod python_bindings {
                 | ZooType::PackedI64
                 | ZooType::PackedF32
                 | ZooType::PackedF64 => Ok(value_ref.packed_len()?),
+                ZooType::BigList => {
+                    let (_, _, length, _) = value_ref.biglist_meta()?;
+                    Ok(length as usize)
+                }
                 _ => Err(PyRuntimeError::new_err("Value has no length")),
             }
         }
@@ -205,7 +229,8 @@ mod python_bindings {
                 .read()
                 .map_err(|_| PyRuntimeError::new_err("Poisoned lock"))?;
             let value_ref = ValueRef::new(&reader, self.offset);
-            Ok(value_ref.tag()? == ZooType::Array)
+            let tag = value_ref.tag()?;
+            Ok(tag == ZooType::Array || tag.is_packed())
         }
 
         fn is_object(&self) -> PyResult<bool> {
@@ -215,6 +240,42 @@ mod python_bindings {
                 .map_err(|_| PyRuntimeError::new_err("Poisoned lock"))?;
             let value_ref = ValueRef::new(&reader, self.offset);
             Ok(value_ref.tag()? == ZooType::Object)
+        }
+
+        fn is_biglist(&self) -> PyResult<bool> {
+            let reader = self
+                .reader
+                .read()
+                .map_err(|_| PyRuntimeError::new_err("Poisoned lock"))?;
+            let value_ref = ValueRef::new(&reader, self.offset);
+            Ok(value_ref.tag()? == ZooType::BigList)
+        }
+
+        fn biglist_meta(&self) -> PyResult<PyObject> {
+            let reader = self
+                .reader
+                .read()
+                .map_err(|_| PyRuntimeError::new_err("Poisoned lock"))?;
+            let value_ref = ValueRef::new(&reader, self.offset);
+            let (ps, h, l, tr) = value_ref.biglist_meta()?;
+            Python::with_gil(|py| {
+                let dict = PyDict::new(py);
+                dict.set_item("page_size", ps)?;
+                dict.set_item("height", h)?;
+                dict.set_item("length", l)?;
+                dict.set_item("tree_root", tr)?;
+                Ok(dict.into_any().unbind())
+            })
+        }
+
+        fn biglist_get(&self, index: u64, py: Python<'_>) -> PyResult<PyObject> {
+            let reader = self
+                .reader
+                .read()
+                .map_err(|_| PyRuntimeError::new_err("Poisoned lock"))?;
+            let value_ref = ValueRef::new(&reader, self.offset);
+            let item_ref = value_ref.biglist_get(index)?;
+            extract_value(py, self.reader.clone(), item_ref)
         }
 
         fn keys(&self, _py: Python<'_>) -> PyResult<Vec<String>> {
@@ -233,11 +294,82 @@ mod python_bindings {
                 .collect())
         }
 
+        fn __iter__(&self) -> PyResult<PyValueRefIter> {
+            let reader = self
+                .reader
+                .read()
+                .map_err(|_| PyRuntimeError::new_err("Poisoned lock"))?;
+            let value_ref = ValueRef::new(&reader, self.offset);
+            let tag = value_ref.tag()?;
+
+            let length = match tag {
+                ZooType::Array => value_ref.array_len()? as u64,
+                ZooType::BigList => value_ref.biglist_meta()?.2,
+                _ if tag.is_packed() => value_ref.packed_len()? as u64,
+                _ => return Err(PyRuntimeError::new_err("Value is not iterable")),
+            };
+
+            Ok(PyValueRefIter {
+                reader: self.reader.clone(),
+                offset: self.offset,
+                index: 0,
+                length,
+                tag,
+            })
+        }
+
         fn __eq__(&self, other: &Bound<'_, PyAny>, py: Python<'_>) -> PyResult<bool> {
             let self_val = self.to_python(py)?;
             let self_bound = self_val.bind(py);
             let result = self_bound.eq(other)?;
             Ok(result)
+        }
+    }
+
+    #[pyclass]
+    struct PyValueRefIter {
+        reader: Arc<RwLock<ZooReader>>,
+        offset: u64,
+        index: u64,
+        length: u64,
+        tag: ZooType,
+    }
+
+    #[pymethods]
+    impl PyValueRefIter {
+        fn __next__(&mut self, py: Python<'_>) -> PyResult<Option<PyObject>> {
+            if self.index >= self.length {
+                return Ok(None);
+            }
+
+            let reader = self
+                .reader
+                .read()
+                .map_err(|_| PyRuntimeError::new_err("Poisoned lock"))?;
+            let value_ref = ValueRef::new(&reader, self.offset);
+
+            let item = match self.tag {
+                ZooType::Array => {
+                    let item_ref = value_ref.array_get(self.index as usize)?;
+                    extract_value(py, self.reader.clone(), item_ref)?
+                }
+                ZooType::BigList => {
+                    let item_ref = value_ref.biglist_get(self.index)?;
+                    extract_value(py, self.reader.clone(), item_ref)?
+                }
+                _ if self.tag.is_packed() => {
+                    let val = value_ref.packed_get(self.index as usize)?;
+                    zoo_value_to_python(py, &val)?
+                }
+                _ => return Err(PyRuntimeError::new_err("Value is not iterable")),
+            };
+
+            self.index += 1;
+            Ok(Some(item))
+        }
+
+        fn __iter__(slf: PyRef<'_, Self>) -> PyRef<'_, Self> {
+            slf
         }
     }
 
@@ -248,7 +380,7 @@ mod python_bindings {
     ) -> PyResult<PyObject> {
         let tag = value_ref.tag()?;
         match tag {
-            ZooType::Array | ZooType::Object => {
+            ZooType::Array | ZooType::Object | ZooType::BigList => {
                 let py_ref = PyValueRef {
                     reader: reader_handle,
                     offset: value_ref.offset(),
@@ -449,6 +581,20 @@ mod python_bindings {
             Ok(writer.write_packed_i64(&values)?)
         }
 
+        fn write_biglist(
+            &mut self,
+            page_size: u32,
+            height: u8,
+            length: u64,
+            tree_root_offset: u64,
+        ) -> PyResult<u64> {
+            let writer = self
+                .inner
+                .as_mut()
+                .ok_or_else(|| PyRuntimeError::new_err("Writer already closed"))?;
+            Ok(writer.write_biglist(page_size, height, length, tree_root_offset)?)
+        }
+
         fn write_packed_f32(&mut self, values: Vec<f32>) -> PyResult<u64> {
             let writer = self
                 .inner
@@ -608,6 +754,70 @@ mod python_bindings {
         )))
     }
 
+    #[pyclass(name = "ZooBigList")]
+    struct PyBigList {
+        inner: Option<BigListBuilder>,
+    }
+
+    #[pymethods]
+    impl PyBigList {
+        #[new]
+        fn new(page_size: usize) -> Self {
+            Self {
+                inner: Some(BigListBuilder::new(page_size)),
+            }
+        }
+
+        fn append(
+            &mut self,
+            writer: &mut PyZooWriter,
+            item: PyObject,
+            py: Python<'_>,
+        ) -> PyResult<()> {
+            let builder = self
+                .inner
+                .as_mut()
+                .ok_or_else(|| PyRuntimeError::new_err("BigList already finished"))?;
+
+            // First write the item to get its offset
+            let zoo_value = python_to_value(py, &item)?;
+            let inner_writer = writer
+                .inner
+                .as_mut()
+                .ok_or_else(|| PyRuntimeError::new_err("Writer closed"))?;
+
+            let offset = inner_writer.write_value(&zoo_value)?;
+
+            // Then add to builder
+            Ok(builder.append(inner_writer, offset)?)
+        }
+
+        fn finish(&mut self, writer: &mut PyZooWriter) -> PyResult<u64> {
+            let builder = self
+                .inner
+                .take()
+                .ok_or_else(|| PyRuntimeError::new_err("BigList already finished"))?;
+            let inner_writer = writer
+                .inner
+                .as_mut()
+                .ok_or_else(|| PyRuntimeError::new_err("Writer closed"))?;
+            Ok(builder.finish(inner_writer)?)
+        }
+
+        #[getter]
+        fn length(&self) -> PyResult<u64> {
+            let builder = self
+                .inner
+                .as_ref()
+                .ok_or_else(|| PyRuntimeError::new_err("BigList already finished"))?;
+            Ok(builder.length())
+        }
+
+        fn __len__(&self) -> PyResult<usize> {
+            self.length().map(|l| l as usize)
+        }
+    }
+
     #[pyfunction]
     fn get_version() -> PyResult<String> {
         Ok(env!("CARGO_PKG_VERSION").to_string())
@@ -721,6 +931,8 @@ mod python_bindings {
         m.add_class::<PyPackedI64>()?;
         m.add_class::<PyPackedF32>()?;
         m.add_class::<PyPackedF64>()?;
+        m.add_class::<PyValueRefIter>()?;
+        m.add_class::<PyBigList>()?;
         Ok(())
     }
 }
