@@ -83,10 +83,8 @@ impl ZooReader {
     pub fn refresh(&mut self) -> Result<bool> {
         let old_tx = self.footer.transaction_id;
 
-        // Re-read file size from disk
         let current_file_size = self.file.metadata()?.len();
 
-        // If file grew, recreate mapping
         if current_file_size > self.mmap.len() as u64 {
             self.mmap = unsafe { Mmap::map(&self.file)? };
         }

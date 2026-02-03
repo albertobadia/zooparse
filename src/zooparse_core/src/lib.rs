@@ -17,6 +17,35 @@ mod python_bindings {
     use std::path::PathBuf;
     use std::sync::{Arc, RwLock};
 
+    fn extract_packed(py: Python<'_>, value_ref: ValueRef<'_>, tag: ZooType) -> PyResult<PyObject> {
+        macro_rules! handle_packed {
+            ($($variant:ident => $method:ident),* $(,)?) => {
+                match tag {
+                    $(ZooType::$variant => Ok(PyList::new(
+                        py,
+                        value_ref.to_value()?.$method().unwrap(),
+                    )?
+                    .into_any()
+                    .unbind()),)*
+                    _ => unreachable!(),
+                }
+            }
+        }
+
+        handle_packed!(
+            PackedU8 => into_packed_u8,
+            PackedU16 => into_packed_u16,
+            PackedU32 => into_packed_u32,
+            PackedU64 => into_packed_u64,
+            PackedI8 => into_packed_i8,
+            PackedI16 => into_packed_i16,
+            PackedI32 => into_packed_i32,
+            PackedI64 => into_packed_i64,
+            PackedF32 => into_packed_f32,
+            PackedF64 => into_packed_f64,
+        )
+    }
+
     impl From<ZooError> for PyErr {
         fn from(err: ZooError) -> PyErr {
             match &err {
@@ -404,66 +433,16 @@ mod python_bindings {
             ZooType::F64 => Ok(value_ref.as_f64()?.into_pyobject(py)?.into_any().unbind()),
             ZooType::String => Ok(PyString::new(py, value_ref.as_str()?).into_any().unbind()),
             ZooType::Binary => Ok(PyBytes::new(py, value_ref.as_binary()?).into_any().unbind()),
-            ZooType::PackedU8 => Ok(PyList::new(
-                py,
-                value_ref.to_value()?.into_packed_u8().unwrap(),
-            )?
-            .into_any()
-            .unbind()),
-            ZooType::PackedU16 => Ok(PyList::new(
-                py,
-                value_ref.to_value()?.into_packed_u16().unwrap(),
-            )?
-            .into_any()
-            .unbind()),
-            ZooType::PackedU32 => Ok(PyList::new(
-                py,
-                value_ref.to_value()?.into_packed_u32().unwrap(),
-            )?
-            .into_any()
-            .unbind()),
-            ZooType::PackedU64 => Ok(PyList::new(
-                py,
-                value_ref.to_value()?.into_packed_u64().unwrap(),
-            )?
-            .into_any()
-            .unbind()),
-            ZooType::PackedI8 => Ok(PyList::new(
-                py,
-                value_ref.to_value()?.into_packed_i8().unwrap(),
-            )?
-            .into_any()
-            .unbind()),
-            ZooType::PackedI16 => Ok(PyList::new(
-                py,
-                value_ref.to_value()?.into_packed_i16().unwrap(),
-            )?
-            .into_any()
-            .unbind()),
-            ZooType::PackedI32 => Ok(PyList::new(
-                py,
-                value_ref.to_value()?.into_packed_i32().unwrap(),
-            )?
-            .into_any()
-            .unbind()),
-            ZooType::PackedI64 => Ok(PyList::new(
-                py,
-                value_ref.to_value()?.into_packed_i64().unwrap(),
-            )?
-            .into_any()
-            .unbind()),
-            ZooType::PackedF32 => Ok(PyList::new(
-                py,
-                value_ref.to_value()?.into_packed_f32().unwrap(),
-            )?
-            .into_any()
-            .unbind()),
-            ZooType::PackedF64 => Ok(PyList::new(
-                py,
-                value_ref.to_value()?.into_packed_f64().unwrap(),
-            )?
-            .into_any()
-            .unbind()),
+            ZooType::PackedU8
+            | ZooType::PackedU16
+            | ZooType::PackedU32
+            | ZooType::PackedU64
+            | ZooType::PackedI8
+            | ZooType::PackedI16
+            | ZooType::PackedI32
+            | ZooType::PackedI64
+            | ZooType::PackedF32
+            | ZooType::PackedF64 => extract_packed(py, value_ref, tag),
         }
     }
 
@@ -497,6 +476,25 @@ mod python_bindings {
             let zoo_value = python_to_value(py, &value)?;
             let offset = writer.write_value(&zoo_value)?;
             Ok(offset)
+        }
+
+        #[getter]
+        fn current_size(&mut self) -> PyResult<u64> {
+            let writer = self
+                .inner
+                .as_mut()
+                .ok_or_else(|| PyRuntimeError::new_err("Writer already closed"))?;
+            Ok(writer.current_offset())
+        }
+
+        fn flush(&mut self) -> PyResult<()> {
+            let writer = self
+                .inner
+                .as_mut()
+                .ok_or_else(|| PyRuntimeError::new_err("Writer already closed"))?;
+
+            writer.flush()?;
+            Ok(())
         }
 
         fn commit(&mut self, root_offset: u64) -> PyResult<u64> {
@@ -717,36 +715,28 @@ mod python_bindings {
         }
 
         // Packed Types
-        if let Ok(v) = bound.downcast::<PyPackedU8>() {
-            return Ok(ZooValue::PackedU8(v.borrow().0.clone()));
+        macro_rules! try_downcast_packed {
+            ($($py_type:ty => $zoo_variant:ident),* $(,)?) => {
+                $(
+                    if let Ok(v) = bound.downcast::<$py_type>() {
+                        return Ok(ZooValue::$zoo_variant(v.borrow().0.clone()));
+                    }
+                )*
+            }
         }
-        if let Ok(v) = bound.downcast::<PyPackedU16>() {
-            return Ok(ZooValue::PackedU16(v.borrow().0.clone()));
-        }
-        if let Ok(v) = bound.downcast::<PyPackedU32>() {
-            return Ok(ZooValue::PackedU32(v.borrow().0.clone()));
-        }
-        if let Ok(v) = bound.downcast::<PyPackedU64>() {
-            return Ok(ZooValue::PackedU64(v.borrow().0.clone()));
-        }
-        if let Ok(v) = bound.downcast::<PyPackedI8>() {
-            return Ok(ZooValue::PackedI8(v.borrow().0.clone()));
-        }
-        if let Ok(v) = bound.downcast::<PyPackedI16>() {
-            return Ok(ZooValue::PackedI16(v.borrow().0.clone()));
-        }
-        if let Ok(v) = bound.downcast::<PyPackedI32>() {
-            return Ok(ZooValue::PackedI32(v.borrow().0.clone()));
-        }
-        if let Ok(v) = bound.downcast::<PyPackedI64>() {
-            return Ok(ZooValue::PackedI64(v.borrow().0.clone()));
-        }
-        if let Ok(v) = bound.downcast::<PyPackedF32>() {
-            return Ok(ZooValue::PackedF32(v.borrow().0.clone()));
-        }
-        if let Ok(v) = bound.downcast::<PyPackedF64>() {
-            return Ok(ZooValue::PackedF64(v.borrow().0.clone()));
-        }
+
+        try_downcast_packed!(
+            PyPackedU8 => PackedU8,
+            PyPackedU16 => PackedU16,
+            PyPackedU32 => PackedU32,
+            PyPackedU64 => PackedU64,
+            PyPackedI8 => PackedI8,
+            PyPackedI16 => PackedI16,
+            PyPackedI32 => PackedI32,
+            PyPackedI64 => PackedI64,
+            PyPackedF32 => PackedF32,
+            PyPackedF64 => PackedF64,
+        );
 
         Err(PyValueError::new_err(format!(
             "Cannot convert Python object to ZooValue: {:?}",
@@ -779,7 +769,6 @@ mod python_bindings {
                 .as_mut()
                 .ok_or_else(|| PyRuntimeError::new_err("BigList already finished"))?;
 
-            // First write the item to get its offset
             let zoo_value = python_to_value(py, &item)?;
             let inner_writer = writer
                 .inner

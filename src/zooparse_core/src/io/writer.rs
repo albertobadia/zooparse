@@ -157,8 +157,28 @@ impl ZooWriter {
         })
     }
 
-    fn current_offset(&self) -> u64 {
+    pub fn current_offset(&self) -> u64 {
         self.base_offset + self.buffer.len() as u64
+    }
+
+    /// Flushes the buffer to disk without committing.
+    /// This is useful for large writes to avoid accumulating too much data in memory.
+    /// The buffer is written to the OS buffer (but not necessarily synced to physical disk).
+    /// This is much faster than sync_all() and sufficient for memory management.
+    pub fn flush(&mut self) -> Result<()> {
+        if self.buffer.is_empty() {
+            return Ok(());
+        }
+
+        self.file.write_all(&self.buffer)?;
+        // Note: We don't call sync_all() here to avoid performance penalty.
+        // The OS will handle flushing to disk asynchronously.
+        // Only commit() calls sync_all() to ensure durability.
+
+        self.base_offset += self.buffer.len() as u64;
+        self.buffer.clear();
+
+        Ok(())
     }
 
     fn write_padding(&mut self) {

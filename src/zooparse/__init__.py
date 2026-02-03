@@ -62,7 +62,6 @@ class ZooBigList:
         self._native = NativeZooBigList(page_size)
 
     def append(self, item: Any) -> None:
-        """Adds an item to the list."""
         self._native.append(self.zoo._ensure_writer(), item)
 
     def commit(self) -> int:
@@ -140,6 +139,10 @@ class ZooParse:
         self._pending_offset = offset
         return offset
 
+    def flush(self) -> None:
+        if self._writer is not None:
+            self._writer.flush()
+
     def commit(self, offset: int | None = None) -> int:
         writer = self._ensure_writer()
         commit_offset = offset if offset is not None else self._pending_offset
@@ -157,6 +160,17 @@ class ZooParse:
         if self._reader is not None:
             return self._reader.get_value_at(offset)
         return None
+
+    @property
+    def current_size(self) -> int:
+        if self._writer is not None:
+            return self._writer.current_size
+        elif self._reader is not None:
+            # If we only have a reader, return the file size on disk
+            path = Path(self._path)
+            if path.exists():
+                return path.stat().st_size
+        return 0
 
     def close(self) -> None:
         self._reader = None
