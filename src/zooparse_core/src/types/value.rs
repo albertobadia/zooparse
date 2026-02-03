@@ -30,6 +30,16 @@ pub enum ZooValue {
     PackedF64(Vec<f64>),
 }
 
+macro_rules! define_into_packed {
+    ($($name:ident, $variant:ident, $ty:ty),* $(,)?) => {
+        $(
+            pub fn $name(self) -> Option<Vec<$ty>> {
+                if let Self::$variant(v) = self { Some(v) } else { None }
+            }
+        )*
+    }
+}
+
 impl ZooValue {
     pub fn tag(&self) -> ZooType {
         match self {
@@ -66,158 +76,77 @@ impl ZooValue {
         matches!(self, Self::Array(_) | Self::Object(_))
     }
 
-    pub fn into_packed_u8(self) -> Option<Vec<u8>> {
-        if let Self::PackedU8(v) = self {
-            Some(v)
-        } else {
-            None
-        }
-    }
-    pub fn into_packed_u16(self) -> Option<Vec<u16>> {
-        if let Self::PackedU16(v) = self {
-            Some(v)
-        } else {
-            None
-        }
-    }
-    pub fn into_packed_u32(self) -> Option<Vec<u32>> {
-        if let Self::PackedU32(v) = self {
-            Some(v)
-        } else {
-            None
-        }
-    }
-    pub fn into_packed_u64(self) -> Option<Vec<u64>> {
-        if let Self::PackedU64(v) = self {
-            Some(v)
-        } else {
-            None
-        }
-    }
-    pub fn into_packed_i8(self) -> Option<Vec<i8>> {
-        if let Self::PackedI8(v) = self {
-            Some(v)
-        } else {
-            None
-        }
-    }
-    pub fn into_packed_i16(self) -> Option<Vec<i16>> {
-        if let Self::PackedI16(v) = self {
-            Some(v)
-        } else {
-            None
-        }
-    }
-    pub fn into_packed_i32(self) -> Option<Vec<i32>> {
-        if let Self::PackedI32(v) = self {
-            Some(v)
-        } else {
-            None
-        }
-    }
-    pub fn into_packed_i64(self) -> Option<Vec<i64>> {
-        if let Self::PackedI64(v) = self {
-            Some(v)
-        } else {
-            None
-        }
-    }
-    pub fn into_packed_f32(self) -> Option<Vec<f32>> {
-        if let Self::PackedF32(v) = self {
-            Some(v)
-        } else {
-            None
-        }
-    }
-    pub fn into_packed_f64(self) -> Option<Vec<f64>> {
-        if let Self::PackedF64(v) = self {
-            Some(v)
-        } else {
-            None
-        }
+    define_into_packed!(
+        into_packed_u8,
+        PackedU8,
+        u8,
+        into_packed_u16,
+        PackedU16,
+        u16,
+        into_packed_u32,
+        PackedU32,
+        u32,
+        into_packed_u64,
+        PackedU64,
+        u64,
+        into_packed_i8,
+        PackedI8,
+        i8,
+        into_packed_i16,
+        PackedI16,
+        i16,
+        into_packed_i32,
+        PackedI32,
+        i32,
+        into_packed_i64,
+        PackedI64,
+        i64,
+        into_packed_f32,
+        PackedF32,
+        f32,
+        into_packed_f64,
+        PackedF64,
+        f64,
+    );
+}
+
+macro_rules! impl_from {
+    ($($ty:ty => $variant:ident),* $(,)?) => {
+        $(
+            impl From<$ty> for ZooValue {
+                fn from(v: $ty) -> Self { Self::$variant(v) }
+            }
+        )*
     }
 }
 
-impl From<bool> for ZooValue {
-    fn from(v: bool) -> Self {
-        Self::Bool(v)
-    }
-}
-
-impl From<u8> for ZooValue {
-    fn from(v: u8) -> Self {
-        Self::U8(v)
-    }
-}
-
-impl From<u16> for ZooValue {
-    fn from(v: u16) -> Self {
-        Self::U16(v)
-    }
-}
-
-impl From<u32> for ZooValue {
-    fn from(v: u32) -> Self {
-        Self::U32(v)
-    }
-}
-
-impl From<u64> for ZooValue {
-    fn from(v: u64) -> Self {
-        Self::U64(v)
-    }
-}
-
-impl From<i8> for ZooValue {
-    fn from(v: i8) -> Self {
-        Self::I8(v)
-    }
-}
-
-impl From<i16> for ZooValue {
-    fn from(v: i16) -> Self {
-        Self::I16(v)
-    }
-}
-
-impl From<i32> for ZooValue {
-    fn from(v: i32) -> Self {
-        Self::I32(v)
-    }
-}
-
-impl From<i64> for ZooValue {
-    fn from(v: i64) -> Self {
-        Self::I64(v)
-    }
-}
-
-impl From<f32> for ZooValue {
-    fn from(v: f32) -> Self {
-        Self::F32(v)
-    }
-}
-
-impl From<f64> for ZooValue {
-    fn from(v: f64) -> Self {
-        Self::F64(v)
-    }
-}
-
-impl From<String> for ZooValue {
-    fn from(v: String) -> Self {
-        Self::String(v)
-    }
-}
+impl_from!(
+    bool => Bool,
+    u8 => U8,
+    u16 => U16,
+    u32 => U32,
+    u64 => U64,
+    i8 => I8,
+    i16 => I16,
+    i32 => I32,
+    i64 => I64,
+    f32 => F32,
+    f64 => F64,
+    String => String,
+    Vec<u8> => Binary,
+    Vec<u16> => PackedU16,
+    Vec<u32> => PackedU32,
+    Vec<u64> => PackedU64,
+    Vec<i8> => PackedI8,
+    Vec<i16> => PackedI16,
+    Vec<i32> => PackedI32,
+    Vec<i64> => PackedI64,
+    Vec<f32> => PackedF32,
+    Vec<f64> => PackedF64,
+);
 
 impl From<&str> for ZooValue {
     fn from(v: &str) -> Self {
         Self::String(v.to_string())
-    }
-}
-
-impl From<Vec<u8>> for ZooValue {
-    fn from(v: Vec<u8>) -> Self {
-        Self::Binary(v)
     }
 }

@@ -39,25 +39,16 @@ from zooparse.zooparse_rust_core import (
 from zooparse.zooparse_rust_core import (
     PyZooWriter as ZooWriter,
 )
-from zooparse.zooparse_rust_core import (
-    ZooBigList as NativeZooBigList,
-)
+from zooparse.zooparse_rust_core import ZooBigList as NativeZooBigList
 from zooparse.zooparse_rust_core import (
     get_version,
 )
 
 
 class ZooBigList:
-    """
-    A list-like structure for handling massive datasets in ZooParse.
-    Powered by a native Rust backend.
-    """
+    """Handling massive datasets with native Rust backend."""
 
-    def __init__(
-        self,
-        zoo: "ZooParse",
-        page_size: int = 1024,
-    ):
+    def __init__(self, zoo: "ZooParse", page_size: int = 1024):
         self.zoo = zoo
         self._native = NativeZooBigList(page_size)
 
@@ -65,16 +56,8 @@ class ZooBigList:
         self._native.append(self.zoo._ensure_writer(), item)
 
     def commit(self) -> int:
-        """
-        Finalizes the tree structure and commits the new root.
-        Returns the transaction ID.
-        """
         root_offset = self._native.finish(self.zoo._ensure_writer())
         return self.zoo.commit(root_offset)
-
-    @property
-    def length(self) -> int:
-        return len(self._native)
 
     def __len__(self) -> int:
         return len(self._native)

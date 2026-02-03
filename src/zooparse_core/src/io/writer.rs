@@ -10,6 +10,35 @@ use crate::constants::{
 use crate::error::{Result, ZooError};
 use crate::types::{FileFooter, FileHeader, ZooType, ZooValue};
 
+macro_rules! define_write_primitive {
+    ($($name:ident, $ty:ty, $variant:ident, $padding:expr),* $(,)?) => {
+        $(
+            pub fn $name(&mut self, value: $ty) -> u64 {
+                self.write_padding();
+                let offset = self.current_offset();
+                self.buffer.push(ZooType::$variant as u8);
+                self.buffer.extend([0u8; $padding]);
+                self.buffer.extend(value.to_le_bytes());
+                offset
+            }
+        )*
+    }
+}
+
+macro_rules! define_write_packed {
+    ($($name:ident, $ty:ty, $variant:ident),* $(,)?) => {
+        $(
+            pub fn $name(&mut self, values: &[$ty]) -> Result<u64> {
+                self.write_packed(ZooType::$variant, values.len(), |buf| {
+                    for &v in values {
+                        buf.extend(v.to_le_bytes());
+                    }
+                })
+            }
+        )*
+    }
+}
+
 fn align_offset(offset: u64) -> u64 {
     let remainder = offset % ALIGNMENT as u64;
     if remainder == 0 {
@@ -70,14 +99,10 @@ impl BigListBuilder {
             }
         }
 
-        let root_items = &self.levels[self.levels.len() - 1];
+        let root_items = self.levels.last().unwrap();
         let height = (self.levels.len() - 1) as u8;
 
-        let tree_root_offset = if root_items.is_empty() && self.length == 0 {
-            writer.write_array(&[])?
-        } else {
-            writer.write_array(root_items)?
-        };
+        let tree_root_offset = writer.write_array(root_items)?;
 
         writer.write_biglist(self.page_size as u32, height, self.length, tree_root_offset)
     }
@@ -183,6 +208,12 @@ impl ZooWriter {
         self.buffer.extend(std::iter::repeat_n(0u8, padding));
     }
 
+    define_write_primitive!(
+        write_u8, u8, U8, 6, write_u16, u16, U16, 5, write_u32, u32, U32, 3, write_u64, u64, U64,
+        7, write_i8, i8, I8, 6, write_i16, i16, I16, 5, write_i32, i32, I32, 3, write_i64, i64,
+        I64, 7, write_f32, f32, F32, 3, write_f64, f64, F64, 7,
+    );
+
     pub fn write_null(&mut self) -> u64 {
         self.write_padding();
         let offset = self.current_offset();
@@ -197,96 +228,6 @@ impl ZooWriter {
         self.buffer.push(ZooType::Bool as u8);
         self.buffer.extend([0u8; 6]);
         self.buffer.push(if value { 1 } else { 0 });
-        offset
-    }
-
-    pub fn write_u8(&mut self, value: u8) -> u64 {
-        self.write_padding();
-        let offset = self.current_offset();
-        self.buffer.push(ZooType::U8 as u8);
-        self.buffer.extend([0u8; 6]);
-        self.buffer.push(value);
-        offset
-    }
-
-    pub fn write_u16(&mut self, value: u16) -> u64 {
-        self.write_padding();
-        let offset = self.current_offset();
-        self.buffer.push(ZooType::U16 as u8);
-        self.buffer.extend([0u8; 5]);
-        self.buffer.extend(value.to_le_bytes());
-        offset
-    }
-
-    pub fn write_u32(&mut self, value: u32) -> u64 {
-        self.write_padding();
-        let offset = self.current_offset();
-        self.buffer.push(ZooType::U32 as u8);
-        self.buffer.extend([0u8; 3]);
-        self.buffer.extend(value.to_le_bytes());
-        offset
-    }
-
-    pub fn write_u64(&mut self, value: u64) -> u64 {
-        self.write_padding();
-        let offset = self.current_offset();
-        self.buffer.push(ZooType::U64 as u8);
-        self.buffer.extend([0u8; 7]);
-        self.buffer.extend(value.to_le_bytes());
-        offset
-    }
-
-    pub fn write_i8(&mut self, value: i8) -> u64 {
-        self.write_padding();
-        let offset = self.current_offset();
-        self.buffer.push(ZooType::I8 as u8);
-        self.buffer.extend([0u8; 6]);
-        self.buffer.push(value as u8);
-        offset
-    }
-
-    pub fn write_i16(&mut self, value: i16) -> u64 {
-        self.write_padding();
-        let offset = self.current_offset();
-        self.buffer.push(ZooType::I16 as u8);
-        self.buffer.extend([0u8; 5]);
-        self.buffer.extend(value.to_le_bytes());
-        offset
-    }
-
-    pub fn write_i32(&mut self, value: i32) -> u64 {
-        self.write_padding();
-        let offset = self.current_offset();
-        self.buffer.push(ZooType::I32 as u8);
-        self.buffer.extend([0u8; 3]);
-        self.buffer.extend(value.to_le_bytes());
-        offset
-    }
-
-    pub fn write_i64(&mut self, value: i64) -> u64 {
-        self.write_padding();
-        let offset = self.current_offset();
-        self.buffer.push(ZooType::I64 as u8);
-        self.buffer.extend([0u8; 7]);
-        self.buffer.extend(value.to_le_bytes());
-        offset
-    }
-
-    pub fn write_f32(&mut self, value: f32) -> u64 {
-        self.write_padding();
-        let offset = self.current_offset();
-        self.buffer.push(ZooType::F32 as u8);
-        self.buffer.extend([0u8; 3]);
-        self.buffer.extend(value.to_le_bytes());
-        offset
-    }
-
-    pub fn write_f64(&mut self, value: f64) -> u64 {
-        self.write_padding();
-        let offset = self.current_offset();
-        self.buffer.push(ZooType::F64 as u8);
-        self.buffer.extend([0u8; 7]);
-        self.buffer.extend(value.to_le_bytes());
         offset
     }
 
@@ -338,6 +279,33 @@ impl ZooWriter {
         Ok(offset)
     }
 
+    define_write_packed!(
+        write_packed_u16,
+        u16,
+        PackedU16,
+        write_packed_u32,
+        u32,
+        PackedU32,
+        write_packed_u64,
+        u64,
+        PackedU64,
+        write_packed_i16,
+        i16,
+        PackedI16,
+        write_packed_i32,
+        i32,
+        PackedI32,
+        write_packed_i64,
+        i64,
+        PackedI64,
+        write_packed_f32,
+        f32,
+        PackedF32,
+        write_packed_f64,
+        f64,
+        PackedF64,
+    );
+
     pub fn write_object(&mut self, entries: &[(u64, u64)]) -> Result<u64> {
         if entries.len() as u64 > MAX_OBJECT_COUNT {
             return Err(ZooError::CountExceedsLimit(entries.len() as u64));
@@ -362,74 +330,10 @@ impl ZooWriter {
         })
     }
 
-    pub fn write_packed_u16(&mut self, values: &[u16]) -> Result<u64> {
-        self.write_packed(ZooType::PackedU16, values.len(), |buf| {
-            for &v in values {
-                buf.extend(v.to_le_bytes());
-            }
-        })
-    }
-
-    pub fn write_packed_u32(&mut self, values: &[u32]) -> Result<u64> {
-        self.write_packed(ZooType::PackedU32, values.len(), |buf| {
-            for &v in values {
-                buf.extend(v.to_le_bytes());
-            }
-        })
-    }
-
-    pub fn write_packed_u64(&mut self, values: &[u64]) -> Result<u64> {
-        self.write_packed(ZooType::PackedU64, values.len(), |buf| {
-            for &v in values {
-                buf.extend(v.to_le_bytes());
-            }
-        })
-    }
-
     pub fn write_packed_i8(&mut self, values: &[i8]) -> Result<u64> {
         self.write_packed(ZooType::PackedI8, values.len(), |buf| {
             for &v in values {
                 buf.push(v as u8);
-            }
-        })
-    }
-
-    pub fn write_packed_i16(&mut self, values: &[i16]) -> Result<u64> {
-        self.write_packed(ZooType::PackedI16, values.len(), |buf| {
-            for &v in values {
-                buf.extend(v.to_le_bytes());
-            }
-        })
-    }
-
-    pub fn write_packed_i32(&mut self, values: &[i32]) -> Result<u64> {
-        self.write_packed(ZooType::PackedI32, values.len(), |buf| {
-            for &v in values {
-                buf.extend(v.to_le_bytes());
-            }
-        })
-    }
-
-    pub fn write_packed_i64(&mut self, values: &[i64]) -> Result<u64> {
-        self.write_packed(ZooType::PackedI64, values.len(), |buf| {
-            for &v in values {
-                buf.extend(v.to_le_bytes());
-            }
-        })
-    }
-
-    pub fn write_packed_f32(&mut self, values: &[f32]) -> Result<u64> {
-        self.write_packed(ZooType::PackedF32, values.len(), |buf| {
-            for &v in values {
-                buf.extend(v.to_le_bytes());
-            }
-        })
-    }
-
-    pub fn write_packed_f64(&mut self, values: &[f64]) -> Result<u64> {
-        self.write_packed(ZooType::PackedF64, values.len(), |buf| {
-            for &v in values {
-                buf.extend(v.to_le_bytes());
             }
         })
     }
@@ -444,10 +348,10 @@ impl ZooWriter {
         self.write_padding();
         let offset = self.current_offset();
         self.buffer.push(ZooType::BigList as u8);
-        self.buffer.extend([0; 7]); // Padding to align 8
+        self.buffer.extend([0; 7]);
         self.buffer.extend(page_size.to_le_bytes());
         self.buffer.push(height);
-        self.buffer.extend([0; 3]); // Padding for 8-byte alignment
+        self.buffer.extend([0; 3]);
         self.buffer.extend(length.to_le_bytes());
         self.buffer.extend(tree_root_offset.to_le_bytes());
         Ok(offset)
@@ -472,60 +376,60 @@ impl ZooWriter {
     }
 
     pub fn write_value(&mut self, value: &ZooValue) -> Result<u64> {
-        match value {
-            ZooValue::Null => Ok(self.write_null()),
-            ZooValue::Bool(v) => Ok(self.write_bool(*v)),
-            ZooValue::U8(v) => Ok(self.write_u8(*v)),
-            ZooValue::U16(v) => Ok(self.write_u16(*v)),
-            ZooValue::U32(v) => Ok(self.write_u32(*v)),
-            ZooValue::U64(v) => Ok(self.write_u64(*v)),
-            ZooValue::I8(v) => Ok(self.write_i8(*v)),
-            ZooValue::I16(v) => Ok(self.write_i16(*v)),
-            ZooValue::I32(v) => Ok(self.write_i32(*v)),
-            ZooValue::I64(v) => Ok(self.write_i64(*v)),
-            ZooValue::F32(v) => Ok(self.write_f32(*v)),
-            ZooValue::F64(v) => Ok(self.write_f64(*v)),
-            ZooValue::String(v) => self.write_string(v),
-            ZooValue::Binary(v) => self.write_binary(v),
-            ZooValue::Array(items) => {
-                let offsets: Vec<u64> = items
-                    .iter()
-                    .map(|item| self.write_value(item))
-                    .collect::<Result<_>>()?;
-                self.write_array(&offsets)
-            }
-            ZooValue::Object(entries) => {
-                let mut sorted_entries: Vec<_> = entries.clone();
-                sorted_entries.sort_by(|a, b| a.0.cmp(&b.0));
-
-                for i in 1..sorted_entries.len() {
-                    if sorted_entries[i].0 == sorted_entries[i - 1].0 {
-                        return Err(ZooError::DuplicateKey(sorted_entries[i].0.clone()));
+        macro_rules! handle_variants {
+            ($($variant:ident, $method:ident),*) => {
+                match value {
+                    $(ZooValue::$variant(v) => Ok(self.$method(*v)),)*
+                    ZooValue::Null => Ok(self.write_null()),
+                    ZooValue::Bool(v) => Ok(self.write_bool(*v)),
+                    ZooValue::String(v) => self.write_string(v),
+                    ZooValue::Binary(v) => self.write_binary(v),
+                    ZooValue::Array(items) => {
+                        let offsets: Vec<u64> = items
+                            .iter()
+                            .map(|item| self.write_value(item))
+                            .collect::<Result<_>>()?;
+                        self.write_array(&offsets)
                     }
+                    ZooValue::Object(entries) => {
+                        let mut sorted_entries: Vec<_> = entries.clone();
+                        sorted_entries.sort_by(|a, b| a.0.cmp(&b.0));
+
+                        for i in 1..sorted_entries.len() {
+                            if sorted_entries[i].0 == sorted_entries[i - 1].0 {
+                                return Err(ZooError::DuplicateKey(sorted_entries[i].0.clone()));
+                            }
+                        }
+
+                        let offset_entries: Vec<(u64, u64)> = sorted_entries
+                            .iter()
+                            .map(|(key, val)| {
+                                let key_offset = self.write_string(key)?;
+                                let val_offset = self.write_value(val)?;
+                                Ok((key_offset, val_offset))
+                            })
+                            .collect::<Result<_>>()?;
+
+                        self.write_object(&offset_entries)
+                    }
+                    ZooValue::PackedU8(v) => self.write_packed_u8(v),
+                    ZooValue::PackedU16(v) => self.write_packed_u16(v),
+                    ZooValue::PackedU32(v) => self.write_packed_u32(v),
+                    ZooValue::PackedU64(v) => self.write_packed_u64(v),
+                    ZooValue::PackedI8(v) => self.write_packed_i8(v),
+                    ZooValue::PackedI16(v) => self.write_packed_i16(v),
+                    ZooValue::PackedI32(v) => self.write_packed_i32(v),
+                    ZooValue::PackedI64(v) => self.write_packed_i64(v),
+                    ZooValue::PackedF32(v) => self.write_packed_f32(v),
+                    ZooValue::PackedF64(v) => self.write_packed_f64(v),
                 }
-
-                let offset_entries: Vec<(u64, u64)> = sorted_entries
-                    .iter()
-                    .map(|(key, val)| {
-                        let key_offset = self.write_string(key)?;
-                        let val_offset = self.write_value(val)?;
-                        Ok((key_offset, val_offset))
-                    })
-                    .collect::<Result<_>>()?;
-
-                self.write_object(&offset_entries)
             }
-            ZooValue::PackedU8(v) => self.write_packed_u8(v),
-            ZooValue::PackedU16(v) => self.write_packed_u16(v),
-            ZooValue::PackedU32(v) => self.write_packed_u32(v),
-            ZooValue::PackedU64(v) => self.write_packed_u64(v),
-            ZooValue::PackedI8(v) => self.write_packed_i8(v),
-            ZooValue::PackedI16(v) => self.write_packed_i16(v),
-            ZooValue::PackedI32(v) => self.write_packed_i32(v),
-            ZooValue::PackedI64(v) => self.write_packed_i64(v),
-            ZooValue::PackedF32(v) => self.write_packed_f32(v),
-            ZooValue::PackedF64(v) => self.write_packed_f64(v),
         }
+
+        handle_variants!(
+            U8, write_u8, U16, write_u16, U32, write_u32, U64, write_u64, I8, write_i8, I16,
+            write_i16, I32, write_i32, I64, write_i64, F32, write_f32, F64, write_f64
+        )
     }
 
     pub fn commit(&mut self, root_offset: u64) -> Result<u64> {

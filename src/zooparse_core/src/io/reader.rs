@@ -7,6 +7,25 @@ use crate::constants::{FOOTER_SIZE, HEADER_SIZE, MAX_ALLOCATION_SIZE, MAX_NESTIN
 use crate::error::{Result, ZooError};
 use crate::types::{FileFooter, FileHeader, ZooType, ZooValue};
 
+macro_rules! define_as_num {
+    ($($name:ident, $ty:ty, $variant:ident, $size:expr),* $(,)?) => {
+        $(
+            pub fn $name(&self) -> Result<$ty> {
+                let tag = self.tag()?;
+                if tag != ZooType::$variant {
+                    return Err(ZooError::InvalidTag(tag as u8));
+                }
+                let off = self.offset as usize + (8 - $size);
+                let bytes = self.reader.bytes();
+                if off + $size > bytes.len() {
+                    return Err(ZooError::OutOfBounds(off + $size, bytes.len()));
+                }
+                Ok(<$ty>::from_le_bytes(bytes[off..off + $size].try_into().unwrap()))
+            }
+        )*
+    }
+}
+
 pub struct ZooReader {
     file: File,
     mmap: Mmap,
@@ -183,57 +202,10 @@ impl<'a> ValueRef<'a> {
         Ok(self.reader.get_byte(self.offset as usize + 7)? as i8)
     }
 
-    pub fn as_u16(&self) -> Result<u16> {
-        let tag = self.tag()?;
-        if tag != ZooType::U16 {
-            return Err(ZooError::InvalidTag(tag as u8));
-        }
-        let off = self.offset as usize + 6;
-        let bytes = self.reader.bytes();
-        if off + 2 > bytes.len() {
-            return Err(ZooError::OutOfBounds(off + 2, bytes.len()));
-        }
-        Ok(u16::from_le_bytes(bytes[off..off + 2].try_into().unwrap()))
-    }
-
-    pub fn as_i16(&self) -> Result<i16> {
-        let tag = self.tag()?;
-        if tag != ZooType::I16 {
-            return Err(ZooError::InvalidTag(tag as u8));
-        }
-        let off = self.offset as usize + 6;
-        let bytes = self.reader.bytes();
-        if off + 2 > bytes.len() {
-            return Err(ZooError::OutOfBounds(off + 2, bytes.len()));
-        }
-        Ok(i16::from_le_bytes(bytes[off..off + 2].try_into().unwrap()))
-    }
-
-    pub fn as_u32(&self) -> Result<u32> {
-        let tag = self.tag()?;
-        if tag != ZooType::U32 {
-            return Err(ZooError::InvalidTag(tag as u8));
-        }
-        let off = self.offset as usize + 4;
-        let bytes = self.reader.bytes();
-        if off + 4 > bytes.len() {
-            return Err(ZooError::OutOfBounds(off + 4, bytes.len()));
-        }
-        Ok(u32::from_le_bytes(bytes[off..off + 4].try_into().unwrap()))
-    }
-
-    pub fn as_i32(&self) -> Result<i32> {
-        let tag = self.tag()?;
-        if tag != ZooType::I32 {
-            return Err(ZooError::InvalidTag(tag as u8));
-        }
-        let off = self.offset as usize + 4;
-        let bytes = self.reader.bytes();
-        if off + 4 > bytes.len() {
-            return Err(ZooError::OutOfBounds(off + 4, bytes.len()));
-        }
-        Ok(i32::from_le_bytes(bytes[off..off + 4].try_into().unwrap()))
-    }
+    define_as_num!(
+        as_u16, u16, U16, 2, as_i16, i16, I16, 2, as_u32, u32, U32, 4, as_i32, i32, I32, 4, as_f32,
+        f32, F32, 4,
+    );
 
     pub fn as_u64(&self) -> Result<u64> {
         let tag = self.tag()?;
@@ -249,19 +221,6 @@ impl<'a> ValueRef<'a> {
             return Err(ZooError::InvalidTag(tag as u8));
         }
         Ok(self.read_u64_at(self.offset + 8)? as i64)
-    }
-
-    pub fn as_f32(&self) -> Result<f32> {
-        let tag = self.tag()?;
-        if tag != ZooType::F32 {
-            return Err(ZooError::InvalidTag(tag as u8));
-        }
-        let off = self.offset as usize + 4;
-        let bytes = self.reader.bytes();
-        if off + 4 > bytes.len() {
-            return Err(ZooError::OutOfBounds(off + 4, bytes.len()));
-        }
-        Ok(f32::from_le_bytes(bytes[off..off + 4].try_into().unwrap()))
     }
 
     pub fn as_f64(&self) -> Result<f64> {
@@ -390,6 +349,21 @@ impl<'a> ValueRef<'a> {
             keys.push(ValueRef::new(self.reader, key_off).as_str()?);
         }
         Ok(keys)
+    }
+
+    pub fn object_iter(&self) -> Result<Vec<(&'a str, ValueRef<'a>)>> {
+        let len = self.object_len()?;
+        let mut entries = Vec::with_capacity(len);
+        let start = self.offset + 16;
+        for i in 0..len {
+            let entry_off = start + (i as u64 * 16);
+            let k_off = self.read_u64_at(entry_off)?;
+            let v_off = self.read_u64_at(entry_off + 8)?;
+            let key = ValueRef::new(self.reader, k_off).as_str()?;
+            let val = ValueRef::new(self.reader, v_off);
+            entries.push((key, val));
+        }
+        Ok(entries)
     }
 
     pub fn packed_len(&self) -> Result<usize> {
@@ -585,15 +559,20 @@ impl<'a> ValueRef<'a> {
                             .collect(),
                     ))
                 }
-                ZooType::PackedU16 => self.read_packed(2).map(ZooValue::PackedU16),
-                ZooType::PackedI16 => self.read_packed(2).map(ZooValue::PackedI16),
-                ZooType::PackedU32 => self.read_packed(4).map(ZooValue::PackedU32),
-                ZooType::PackedI32 => self.read_packed(4).map(ZooValue::PackedI32),
-                ZooType::PackedU64 => self.read_packed(8).map(ZooValue::PackedU64),
-                ZooType::PackedI64 => self.read_packed(8).map(ZooValue::PackedI64),
-                ZooType::PackedF32 => self.read_packed(4).map(ZooValue::PackedF32),
-                ZooType::PackedF64 => self.read_packed(8).map(ZooValue::PackedF64),
-                _ => unreachable!(),
+                _ => {
+                    macro_rules! handle_packed {
+                        ($($variant:ident, $size:expr),*) => {
+                            match tag {
+                                $(ZooType::$variant => self.read_packed($size).map(ZooValue::$variant),)*
+                                _ => unreachable!(),
+                            }
+                        }
+                    }
+                    handle_packed!(
+                        PackedU16, 2, PackedI16, 2, PackedU32, 4, PackedI32, 4, PackedU64, 8,
+                        PackedI64, 8, PackedF32, 4, PackedF64, 8
+                    )
+                }
             },
             _ => Err(ZooError::InvalidTag(tag as u8)),
         }

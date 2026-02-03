@@ -7,12 +7,7 @@ input_path = str(current_dir / "sample_data/large_zoo.zoo")
 
 zoo = zooparse.open(input_path)
 
-print(zoo.root[204000].to_python())
+print(zoo.root[404000].native)
 
-count = 0
-
-for i in zoo.root:
-    print(i.to_python())
-    count += 1
-    if count == 10:
-        break
+for i in zoo.root[:100]:
+    print(i.native)
