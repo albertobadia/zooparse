@@ -108,7 +108,7 @@ pub struct ValueRef<'a> {
 }
 
 impl<'a> ValueRef<'a> {
-    fn new(reader: &'a ZooReader, offset: u64) -> Self {
+    pub fn new(reader: &'a ZooReader, offset: u64) -> Self {
         Self { reader, offset }
     }
 

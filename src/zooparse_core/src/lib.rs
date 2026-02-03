@@ -8,221 +8,445 @@ pub use error::{Result, ZooError};
 pub use io::{ValueRef, ZooReader, ZooWriter};
 pub use types::{FileFooter, FileHeader, ZooType, ZooValue};
 
-use pyo3::exceptions::{PyIOError, PyRuntimeError, PyValueError};
-use pyo3::prelude::*;
-use pyo3::types::{PyBool, PyBytes, PyDict, PyList, PyString};
-use std::path::PathBuf;
+#[cfg(not(test))]
+mod python_bindings {
+    use super::*;
+    use pyo3::exceptions::{PyIOError, PyIndexError, PyKeyError, PyRuntimeError, PyValueError};
+    use pyo3::prelude::*;
+    use pyo3::types::{PyBool, PyBytes, PyDict, PyList, PyString};
+    use std::path::PathBuf;
+    use std::sync::{Arc, RwLock};
 
-impl From<ZooError> for PyErr {
-    fn from(err: ZooError) -> PyErr {
-        match &err {
-            ZooError::Io(_) => PyIOError::new_err(err.to_string()),
-            ZooError::InvalidMagic
-            | ZooError::UnsupportedVersion(_)
-            | ZooError::InvalidChecksum
-            | ZooError::InvalidTag(_)
-            | ZooError::InvalidUtf8(_) => PyValueError::new_err(err.to_string()),
-            _ => PyRuntimeError::new_err(err.to_string()),
-        }
-    }
-}
-
-#[pyclass]
-struct PyZooReader {
-    inner: ZooReader,
-}
-
-#[pymethods]
-impl PyZooReader {
-    #[new]
-    fn new(path: &str) -> PyResult<Self> {
-        let reader = ZooReader::open(path)?;
-        Ok(Self { inner: reader })
-    }
-
-    #[getter]
-    fn transaction_id(&self) -> u64 {
-        self.inner.transaction_id()
-    }
-
-    #[getter]
-    fn root(&self, py: Python<'_>) -> PyResult<PyObject> {
-        let root = self.inner.root();
-        let value = root.to_value()?;
-        zoo_value_to_python(py, &value)
-    }
-
-    fn refresh(&mut self) -> PyResult<bool> {
-        Ok(self.inner.refresh()?)
-    }
-
-    fn has_trailing_garbage(&self) -> bool {
-        self.inner.has_trailing_garbage()
-    }
-}
-
-#[pyclass]
-struct PyZooWriter {
-    inner: Option<ZooWriter>,
-}
-
-#[pymethods]
-impl PyZooWriter {
-    #[new]
-    #[pyo3(signature = (path, create=true))]
-    fn new(path: &str, create: bool) -> PyResult<Self> {
-        let path_buf = PathBuf::from(path);
-        let writer = if create && !path_buf.exists() {
-            ZooWriter::create(&path_buf)?
-        } else {
-            ZooWriter::open(&path_buf)?
-        };
-        Ok(Self {
-            inner: Some(writer),
-        })
-    }
-
-    fn write(&mut self, py: Python<'_>, value: PyObject) -> PyResult<u64> {
-        let writer = self
-            .inner
-            .as_mut()
-            .ok_or_else(|| PyRuntimeError::new_err("Writer already closed"))?;
-
-        let zoo_value = python_to_value(py, &value)?;
-        let offset = writer.write_value(&zoo_value)?;
-        Ok(offset)
-    }
-
-    fn commit(&mut self, root_offset: u64) -> PyResult<u64> {
-        let writer = self
-            .inner
-            .as_mut()
-            .ok_or_else(|| PyRuntimeError::new_err("Writer already closed"))?;
-
-        let tx_id = writer.commit(root_offset)?;
-        Ok(tx_id)
-    }
-
-    fn __enter__(slf: PyRef<'_, Self>) -> PyRef<'_, Self> {
-        slf
-    }
-
-    fn __exit__(
-        &mut self,
-        _exc_type: Option<PyObject>,
-        _exc_value: Option<PyObject>,
-        _traceback: Option<PyObject>,
-    ) -> PyResult<bool> {
-        self.inner = None;
-        Ok(false)
-    }
-}
-
-fn zoo_value_to_python(py: Python<'_>, value: &ZooValue) -> PyResult<PyObject> {
-    match value {
-        ZooValue::Null => Ok(py.None().into_pyobject(py)?.unbind()),
-        ZooValue::Bool(v) => Ok(v.into_pyobject(py)?.to_owned().into_any().unbind()),
-        ZooValue::U8(v) => Ok(v.into_pyobject(py)?.into_any().unbind()),
-        ZooValue::U16(v) => Ok(v.into_pyobject(py)?.into_any().unbind()),
-        ZooValue::U32(v) => Ok(v.into_pyobject(py)?.into_any().unbind()),
-        ZooValue::U64(v) => Ok(v.into_pyobject(py)?.into_any().unbind()),
-        ZooValue::I8(v) => Ok(v.into_pyobject(py)?.into_any().unbind()),
-        ZooValue::I16(v) => Ok(v.into_pyobject(py)?.into_any().unbind()),
-        ZooValue::I32(v) => Ok(v.into_pyobject(py)?.into_any().unbind()),
-        ZooValue::I64(v) => Ok(v.into_pyobject(py)?.into_any().unbind()),
-        ZooValue::F32(v) => Ok(v.into_pyobject(py)?.into_any().unbind()),
-        ZooValue::F64(v) => Ok(v.into_pyobject(py)?.into_any().unbind()),
-        ZooValue::String(v) => Ok(PyString::new(py, v).into_any().unbind()),
-        ZooValue::Binary(v) => Ok(PyBytes::new(py, v).into_any().unbind()),
-        ZooValue::Array(items) => {
-            let list = PyList::empty(py);
-            for item in items {
-                list.append(zoo_value_to_python(py, item)?)?;
+    impl From<ZooError> for PyErr {
+        fn from(err: ZooError) -> PyErr {
+            match &err {
+                ZooError::Io(_) => PyIOError::new_err(err.to_string()),
+                ZooError::InvalidMagic
+                | ZooError::UnsupportedVersion(_)
+                | ZooError::InvalidChecksum
+                | ZooError::InvalidTag(_)
+                | ZooError::InvalidUtf8(_) => PyValueError::new_err(err.to_string()),
+                _ => PyRuntimeError::new_err(err.to_string()),
             }
-            Ok(list.into_any().unbind())
         }
-        ZooValue::Object(entries) => {
-            let dict = PyDict::new(py);
-            for (key, val) in entries {
-                dict.set_item(key, zoo_value_to_python(py, val)?)?;
-            }
-            Ok(dict.into_any().unbind())
-        }
-        ZooValue::PackedU8(v) => Ok(PyList::new(py, v.iter())?.into_any().unbind()),
-        ZooValue::PackedU16(v) => Ok(PyList::new(py, v.iter())?.into_any().unbind()),
-        ZooValue::PackedU32(v) => Ok(PyList::new(py, v.iter())?.into_any().unbind()),
-        ZooValue::PackedU64(v) => Ok(PyList::new(py, v.iter())?.into_any().unbind()),
-        ZooValue::PackedI8(v) => Ok(PyList::new(py, v.iter())?.into_any().unbind()),
-        ZooValue::PackedI16(v) => Ok(PyList::new(py, v.iter())?.into_any().unbind()),
-        ZooValue::PackedI32(v) => Ok(PyList::new(py, v.iter())?.into_any().unbind()),
-        ZooValue::PackedI64(v) => Ok(PyList::new(py, v.iter())?.into_any().unbind()),
-        ZooValue::PackedF32(v) => Ok(PyList::new(py, v.iter())?.into_any().unbind()),
-        ZooValue::PackedF64(v) => Ok(PyList::new(py, v.iter())?.into_any().unbind()),
-    }
-}
-
-fn python_to_value(py: Python<'_>, obj: &PyObject) -> PyResult<ZooValue> {
-    if obj.is_none(py) {
-        return Ok(ZooValue::Null);
     }
 
-    let bound = obj.bind(py);
-
-    if let Ok(v) = bound.downcast::<PyBool>() {
-        return Ok(ZooValue::Bool(v.is_true()));
+    #[pyclass]
+    struct PyZooReader {
+        inner: Arc<RwLock<ZooReader>>,
     }
 
-    if let Ok(v) = obj.extract::<i64>(py) {
-        return Ok(ZooValue::I64(v));
-    }
-
-    if let Ok(v) = obj.extract::<f64>(py) {
-        return Ok(ZooValue::F64(v));
-    }
-
-    if let Ok(v) = obj.extract::<String>(py) {
-        return Ok(ZooValue::String(v));
-    }
-
-    if let Ok(list) = bound.downcast::<PyList>() {
-        let items: PyResult<Vec<ZooValue>> = list
-            .iter()
-            .map(|item| python_to_value(py, &item.unbind()))
-            .collect();
-        return Ok(ZooValue::Array(items?));
-    }
-
-    if let Ok(v) = bound.downcast::<PyBytes>() {
-        return Ok(ZooValue::Binary(v.as_bytes().to_vec()));
-    }
-
-    if let Ok(dict) = bound.downcast::<PyDict>() {
-        let entries: PyResult<Vec<(String, ZooValue)>> = dict
-            .iter()
-            .map(|(k, v)| {
-                let key = k.extract::<String>()?;
-                let val = python_to_value(py, &v.unbind())?;
-                Ok((key, val))
+    #[pymethods]
+    impl PyZooReader {
+        #[new]
+        fn new(path: &str) -> PyResult<Self> {
+            let reader = ZooReader::open(path)?;
+            Ok(Self {
+                inner: Arc::new(RwLock::new(reader)),
             })
-            .collect();
-        return Ok(ZooValue::Object(entries?));
+        }
+
+        #[getter]
+        fn transaction_id(&self) -> PyResult<u64> {
+            let reader = self
+                .inner
+                .read()
+                .map_err(|_| PyRuntimeError::new_err("Poisoned lock"))?;
+            Ok(reader.transaction_id())
+        }
+
+        #[getter]
+        fn root(&self) -> PyResult<PyObject> {
+            let reader = self
+                .inner
+                .read()
+                .map_err(|_| PyRuntimeError::new_err("Poisoned lock"))?;
+            let root_ref = reader.root();
+            let offset = root_ref.offset();
+            drop(reader);
+
+            Python::with_gil(|py| {
+                let val_ref = PyValueRef {
+                    reader: self.inner.clone(),
+                    offset,
+                };
+                Ok(val_ref.into_pyobject(py)?.into_any().unbind())
+            })
+        }
+
+        fn refresh(&mut self) -> PyResult<bool> {
+            let mut reader = self
+                .inner
+                .write()
+                .map_err(|_| PyRuntimeError::new_err("Poisoned lock"))?;
+            Ok(reader.refresh()?)
+        }
+
+        fn has_trailing_garbage(&self) -> PyResult<bool> {
+            let reader = self
+                .inner
+                .read()
+                .map_err(|_| PyRuntimeError::new_err("Poisoned lock"))?;
+            Ok(reader.has_trailing_garbage())
+        }
     }
 
-    Err(PyValueError::new_err(format!(
-        "Cannot convert Python object to ZooValue: {:?}",
-        bound.get_type().name()
-    )))
-}
+    #[pyclass]
+    struct PyValueRef {
+        reader: Arc<RwLock<ZooReader>>,
+        offset: u64,
+    }
 
-#[pyfunction]
-fn get_version() -> PyResult<String> {
-    Ok(env!("CARGO_PKG_VERSION").to_string())
-}
+    #[pymethods]
+    impl PyValueRef {
+        fn __repr__(&self) -> PyResult<String> {
+            Ok(format!("<ZooValueRef at offset {}>", self.offset))
+        }
 
-#[pymodule]
-fn zooparse_rust_core(m: &Bound<'_, PyModule>) -> PyResult<()> {
-    m.add_function(wrap_pyfunction!(get_version, m)?)?;
-    m.add_class::<PyZooReader>()?;
-    m.add_class::<PyZooWriter>()?;
-    Ok(())
+        fn to_python(&self, py: Python<'_>) -> PyResult<PyObject> {
+            let reader = self
+                .reader
+                .read()
+                .map_err(|_| PyRuntimeError::new_err("Poisoned lock"))?;
+            let value_ref = ValueRef::new(&reader, self.offset);
+            let zoo_value = value_ref.to_value()?;
+            zoo_value_to_python(py, &zoo_value)
+        }
+
+        fn __getitem__(&self, key: PyObject, py: Python<'_>) -> PyResult<PyObject> {
+            let reader = self
+                .reader
+                .read()
+                .map_err(|_| PyRuntimeError::new_err("Poisoned lock"))?;
+            let value_ref = ValueRef::new(&reader, self.offset);
+            let tag = value_ref.tag()?;
+
+            match tag {
+                ZooType::Array => {
+                    let index = key
+                        .extract::<usize>(py)
+                        .map_err(|_| PyIndexError::new_err("Array index must be an integer"))?;
+                    let item_ref = value_ref.array_get(index).map_err(|e| match e {
+                        ZooError::OffsetOutOfBounds(_, _) => {
+                            PyIndexError::new_err("Array index out of range")
+                        }
+                        _ => e.into(),
+                    })?;
+                    extract_value(py, self.reader.clone(), item_ref)
+                }
+                ZooType::Object => {
+                    let key_str = key
+                        .extract::<String>(py)
+                        .map_err(|_| PyKeyError::new_err("Object key must be a string"))?;
+                    match value_ref.object_get(&key_str)? {
+                        Some(item_ref) => extract_value(py, self.reader.clone(), item_ref),
+                        None => Err(PyKeyError::new_err(key_str)),
+                    }
+                }
+                _ => Err(PyRuntimeError::new_err(
+                    "Value is not a container (Array or Object)",
+                )),
+            }
+        }
+
+        fn __len__(&self) -> PyResult<usize> {
+            let reader = self
+                .reader
+                .read()
+                .map_err(|_| PyRuntimeError::new_err("Poisoned lock"))?;
+            let value_ref = ValueRef::new(&reader, self.offset);
+            let tag = value_ref.tag()?;
+
+            match tag {
+                ZooType::Array => Ok(value_ref.array_len()?),
+                ZooType::Object => Ok(value_ref.object_len()?),
+                ZooType::String => Ok(value_ref.as_str()?.len()),
+                ZooType::Binary => Ok(value_ref.as_binary()?.len()),
+                _ => Err(PyRuntimeError::new_err("Value has no length")),
+            }
+        }
+
+        fn keys(&self, _py: Python<'_>) -> PyResult<Vec<String>> {
+            let reader = self
+                .reader
+                .read()
+                .map_err(|_| PyRuntimeError::new_err("Poisoned lock"))?;
+            let value_ref = ValueRef::new(&reader, self.offset);
+            if value_ref.tag()? != ZooType::Object {
+                return Err(PyRuntimeError::new_err("Value is not an Object"));
+            }
+            Ok(value_ref
+                .object_keys()?
+                .into_iter()
+                .map(String::from)
+                .collect())
+        }
+
+        fn __eq__(&self, other: &Bound<'_, PyAny>, py: Python<'_>) -> PyResult<bool> {
+            let self_val = self.to_python(py)?;
+            let self_bound = self_val.bind(py);
+            let result = self_bound.eq(other)?;
+            Ok(result)
+        }
+    }
+
+    fn extract_value(
+        py: Python<'_>,
+        reader_handle: Arc<RwLock<ZooReader>>,
+        value_ref: ValueRef<'_>,
+    ) -> PyResult<PyObject> {
+        let tag = value_ref.tag()?;
+        match tag {
+            ZooType::Array | ZooType::Object => {
+                let py_ref = PyValueRef {
+                    reader: reader_handle,
+                    offset: value_ref.offset(),
+                };
+                Ok(py_ref.into_pyobject(py)?.into_any().unbind())
+            }
+            ZooType::Null => Ok(py.None().into_pyobject(py)?.unbind()),
+            ZooType::Bool => Ok(PyBool::new(py, value_ref.as_bool()?)
+                .as_any()
+                .clone()
+                .unbind()),
+            ZooType::U8 => Ok(value_ref.as_u8()?.into_pyobject(py)?.into_any().unbind()),
+            ZooType::U16 => Ok(value_ref.as_u16()?.into_pyobject(py)?.into_any().unbind()),
+            ZooType::U32 => Ok(value_ref.as_u32()?.into_pyobject(py)?.into_any().unbind()),
+            ZooType::U64 => Ok(value_ref.as_u64()?.into_pyobject(py)?.into_any().unbind()),
+            ZooType::I8 => Ok(value_ref.as_i8()?.into_pyobject(py)?.into_any().unbind()),
+            ZooType::I16 => Ok(value_ref.as_i16()?.into_pyobject(py)?.into_any().unbind()),
+            ZooType::I32 => Ok(value_ref.as_i32()?.into_pyobject(py)?.into_any().unbind()),
+            ZooType::I64 => Ok(value_ref.as_i64()?.into_pyobject(py)?.into_any().unbind()),
+            ZooType::F32 => Ok(value_ref.as_f32()?.into_pyobject(py)?.into_any().unbind()),
+            ZooType::F64 => Ok(value_ref.as_f64()?.into_pyobject(py)?.into_any().unbind()),
+            ZooType::String => Ok(PyString::new(py, value_ref.as_str()?).into_any().unbind()),
+            ZooType::Binary => Ok(PyBytes::new(py, value_ref.as_binary()?).into_any().unbind()),
+            ZooType::PackedU8 => Ok(PyList::new(
+                py,
+                value_ref.to_value()?.into_packed_u8().unwrap(),
+            )?
+            .into_any()
+            .unbind()),
+            ZooType::PackedU16 => Ok(PyList::new(
+                py,
+                value_ref.to_value()?.into_packed_u16().unwrap(),
+            )?
+            .into_any()
+            .unbind()),
+            ZooType::PackedU32 => Ok(PyList::new(
+                py,
+                value_ref.to_value()?.into_packed_u32().unwrap(),
+            )?
+            .into_any()
+            .unbind()),
+            ZooType::PackedU64 => Ok(PyList::new(
+                py,
+                value_ref.to_value()?.into_packed_u64().unwrap(),
+            )?
+            .into_any()
+            .unbind()),
+            ZooType::PackedI8 => Ok(PyList::new(
+                py,
+                value_ref.to_value()?.into_packed_i8().unwrap(),
+            )?
+            .into_any()
+            .unbind()),
+            ZooType::PackedI16 => Ok(PyList::new(
+                py,
+                value_ref.to_value()?.into_packed_i16().unwrap(),
+            )?
+            .into_any()
+            .unbind()),
+            ZooType::PackedI32 => Ok(PyList::new(
+                py,
+                value_ref.to_value()?.into_packed_i32().unwrap(),
+            )?
+            .into_any()
+            .unbind()),
+            ZooType::PackedI64 => Ok(PyList::new(
+                py,
+                value_ref.to_value()?.into_packed_i64().unwrap(),
+            )?
+            .into_any()
+            .unbind()),
+            ZooType::PackedF32 => Ok(PyList::new(
+                py,
+                value_ref.to_value()?.into_packed_f32().unwrap(),
+            )?
+            .into_any()
+            .unbind()),
+            ZooType::PackedF64 => Ok(PyList::new(
+                py,
+                value_ref.to_value()?.into_packed_f64().unwrap(),
+            )?
+            .into_any()
+            .unbind()),
+        }
+    }
+
+    #[pyclass]
+    struct PyZooWriter {
+        inner: Option<ZooWriter>,
+    }
+
+    #[pymethods]
+    impl PyZooWriter {
+        #[new]
+        #[pyo3(signature = (path, create=true))]
+        fn new(path: &str, create: bool) -> PyResult<Self> {
+            let path_buf = PathBuf::from(path);
+            let writer = if create && !path_buf.exists() {
+                ZooWriter::create(&path_buf)?
+            } else {
+                ZooWriter::open(&path_buf)?
+            };
+            Ok(Self {
+                inner: Some(writer),
+            })
+        }
+
+        fn write(&mut self, py: Python<'_>, value: PyObject) -> PyResult<u64> {
+            let writer = self
+                .inner
+                .as_mut()
+                .ok_or_else(|| PyRuntimeError::new_err("Writer already closed"))?;
+
+            let zoo_value = python_to_value(py, &value)?;
+            let offset = writer.write_value(&zoo_value)?;
+            Ok(offset)
+        }
+
+        fn commit(&mut self, root_offset: u64) -> PyResult<u64> {
+            let writer = self
+                .inner
+                .as_mut()
+                .ok_or_else(|| PyRuntimeError::new_err("Writer already closed"))?;
+
+            let tx_id = writer.commit(root_offset)?;
+            Ok(tx_id)
+        }
+
+        fn __enter__(slf: PyRef<'_, Self>) -> PyRef<'_, Self> {
+            slf
+        }
+
+        fn __exit__(
+            &mut self,
+            _exc_type: Option<PyObject>,
+            _exc_value: Option<PyObject>,
+            _traceback: Option<PyObject>,
+        ) -> PyResult<bool> {
+            self.inner = None;
+            Ok(false)
+        }
+    }
+
+    fn zoo_value_to_python(py: Python<'_>, value: &ZooValue) -> PyResult<PyObject> {
+        match value {
+            ZooValue::Null => Ok(py.None().into_pyobject(py)?.unbind()),
+            ZooValue::Bool(v) => Ok(v.into_pyobject(py)?.to_owned().into_any().unbind()),
+            ZooValue::U8(v) => Ok(v.into_pyobject(py)?.into_any().unbind()),
+            ZooValue::U16(v) => Ok(v.into_pyobject(py)?.into_any().unbind()),
+            ZooValue::U32(v) => Ok(v.into_pyobject(py)?.into_any().unbind()),
+            ZooValue::U64(v) => Ok(v.into_pyobject(py)?.into_any().unbind()),
+            ZooValue::I8(v) => Ok(v.into_pyobject(py)?.into_any().unbind()),
+            ZooValue::I16(v) => Ok(v.into_pyobject(py)?.into_any().unbind()),
+            ZooValue::I32(v) => Ok(v.into_pyobject(py)?.into_any().unbind()),
+            ZooValue::I64(v) => Ok(v.into_pyobject(py)?.into_any().unbind()),
+            ZooValue::F32(v) => Ok(v.into_pyobject(py)?.into_any().unbind()),
+            ZooValue::F64(v) => Ok(v.into_pyobject(py)?.into_any().unbind()),
+            ZooValue::String(v) => Ok(PyString::new(py, v).into_any().unbind()),
+            ZooValue::Binary(v) => Ok(PyBytes::new(py, v).into_any().unbind()),
+            ZooValue::Array(items) => {
+                let list = PyList::empty(py);
+                for item in items {
+                    list.append(zoo_value_to_python(py, item)?)?;
+                }
+                Ok(list.into_any().unbind())
+            }
+            ZooValue::Object(entries) => {
+                let dict = PyDict::new(py);
+                for (key, val) in entries {
+                    dict.set_item(key, zoo_value_to_python(py, val)?)?;
+                }
+                Ok(dict.into_any().unbind())
+            }
+            ZooValue::PackedU8(v) => Ok(PyList::new(py, v.iter())?.into_any().unbind()),
+            ZooValue::PackedU16(v) => Ok(PyList::new(py, v.iter())?.into_any().unbind()),
+            ZooValue::PackedU32(v) => Ok(PyList::new(py, v.iter())?.into_any().unbind()),
+            ZooValue::PackedU64(v) => Ok(PyList::new(py, v.iter())?.into_any().unbind()),
+            ZooValue::PackedI8(v) => Ok(PyList::new(py, v.iter())?.into_any().unbind()),
+            ZooValue::PackedI16(v) => Ok(PyList::new(py, v.iter())?.into_any().unbind()),
+            ZooValue::PackedI32(v) => Ok(PyList::new(py, v.iter())?.into_any().unbind()),
+            ZooValue::PackedI64(v) => Ok(PyList::new(py, v.iter())?.into_any().unbind()),
+            ZooValue::PackedF32(v) => Ok(PyList::new(py, v.iter())?.into_any().unbind()),
+            ZooValue::PackedF64(v) => Ok(PyList::new(py, v.iter())?.into_any().unbind()),
+        }
+    }
+
+    fn python_to_value(py: Python<'_>, obj: &PyObject) -> PyResult<ZooValue> {
+        if obj.is_none(py) {
+            return Ok(ZooValue::Null);
+        }
+
+        let bound = obj.bind(py);
+
+        if let Ok(v) = bound.downcast::<PyBool>() {
+            return Ok(ZooValue::Bool(v.is_true()));
+        }
+
+        if let Ok(v) = obj.extract::<i64>(py) {
+            return Ok(ZooValue::I64(v));
+        }
+
+        if let Ok(v) = obj.extract::<f64>(py) {
+            return Ok(ZooValue::F64(v));
+        }
+
+        if let Ok(v) = obj.extract::<String>(py) {
+            return Ok(ZooValue::String(v));
+        }
+
+        if let Ok(list) = bound.downcast::<PyList>() {
+            let items: PyResult<Vec<ZooValue>> = list
+                .iter()
+                .map(|item| python_to_value(py, &item.unbind()))
+                .collect();
+            return Ok(ZooValue::Array(items?));
+        }
+
+        if let Ok(v) = bound.downcast::<PyBytes>() {
+            return Ok(ZooValue::Binary(v.as_bytes().to_vec()));
+        }
+
+        if let Ok(dict) = bound.downcast::<PyDict>() {
+            let entries: PyResult<Vec<(String, ZooValue)>> = dict
+                .iter()
+                .map(|(k, v)| {
+                    let key = k.extract::<String>()?;
+                    let val = python_to_value(py, &v.unbind())?;
+                    Ok((key, val))
+                })
+                .collect();
+            return Ok(ZooValue::Object(entries?));
+        }
+
+        Err(PyValueError::new_err(format!(
+            "Cannot convert Python object to ZooValue: {:?}",
+            bound.get_type().name()
+        )))
+    }
+
+    #[pyfunction]
+    fn get_version() -> PyResult<String> {
+        Ok(env!("CARGO_PKG_VERSION").to_string())
+    }
+
+    #[pymodule]
+    fn zooparse_rust_core(m: &Bound<'_, PyModule>) -> PyResult<()> {
+        m.add_function(wrap_pyfunction!(get_version, m)?)?;
+        m.add_class::<PyZooReader>()?;
+        m.add_class::<PyZooWriter>()?;
+        Ok(())
+    }
 }

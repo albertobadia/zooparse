@@ -65,6 +65,77 @@ impl ZooValue {
     pub fn is_valid_root(&self) -> bool {
         matches!(self, Self::Array(_) | Self::Object(_))
     }
+
+    pub fn into_packed_u8(self) -> Option<Vec<u8>> {
+        if let Self::PackedU8(v) = self {
+            Some(v)
+        } else {
+            None
+        }
+    }
+    pub fn into_packed_u16(self) -> Option<Vec<u16>> {
+        if let Self::PackedU16(v) = self {
+            Some(v)
+        } else {
+            None
+        }
+    }
+    pub fn into_packed_u32(self) -> Option<Vec<u32>> {
+        if let Self::PackedU32(v) = self {
+            Some(v)
+        } else {
+            None
+        }
+    }
+    pub fn into_packed_u64(self) -> Option<Vec<u64>> {
+        if let Self::PackedU64(v) = self {
+            Some(v)
+        } else {
+            None
+        }
+    }
+    pub fn into_packed_i8(self) -> Option<Vec<i8>> {
+        if let Self::PackedI8(v) = self {
+            Some(v)
+        } else {
+            None
+        }
+    }
+    pub fn into_packed_i16(self) -> Option<Vec<i16>> {
+        if let Self::PackedI16(v) = self {
+            Some(v)
+        } else {
+            None
+        }
+    }
+    pub fn into_packed_i32(self) -> Option<Vec<i32>> {
+        if let Self::PackedI32(v) = self {
+            Some(v)
+        } else {
+            None
+        }
+    }
+    pub fn into_packed_i64(self) -> Option<Vec<i64>> {
+        if let Self::PackedI64(v) = self {
+            Some(v)
+        } else {
+            None
+        }
+    }
+    pub fn into_packed_f32(self) -> Option<Vec<f32>> {
+        if let Self::PackedF32(v) = self {
+            Some(v)
+        } else {
+            None
+        }
+    }
+    pub fn into_packed_f64(self) -> Option<Vec<f64>> {
+        if let Self::PackedF64(v) = self {
+            Some(v)
+        } else {
+            None
+        }
+    }
 }
 
 impl From<bool> for ZooValue {
