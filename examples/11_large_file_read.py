@@ -14,5 +14,5 @@ count = 0
 for i in zoo.root:
     print(i.to_python())
     count += 1
-    if count == 1000:
+    if count == 10:
         break

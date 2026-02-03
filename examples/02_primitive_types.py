@@ -26,7 +26,6 @@ with zooparse.open(path) as zoo:
 zoo = zooparse.open(path)
 root = zoo.root
 
-# PyValueRef does not support .items(), iterate keys instead
 for key in root.keys():
     value = root[key]
     print(f"{key}: {value} (type: {type(value).__name__})")

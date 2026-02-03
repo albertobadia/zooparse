@@ -651,19 +651,10 @@ impl<'a> ValueRef<'a> {
             let child_idx = remaining_idx / items_per_branch;
             remaining_idx %= items_per_branch;
 
-            // Resolve curr_off to an array node
-            let node_ref = ValueRef::new(self.reader, curr_off);
-            let node_len = node_ref.array_len()?;
-            if child_idx >= node_len as u64 {
-                return Err(ZooError::OutOfBounds(child_idx as usize, node_len));
-            }
-
-            // Get the next offset
             let next_item_ref_off = curr_off + 16 + (child_idx * 8);
             curr_off = self.read_u64_at(next_item_ref_off)?;
         }
 
-        // Final step: index into the leaf node
         let leaf_ref = ValueRef::new(self.reader, curr_off);
         let leaf_len = leaf_ref.array_len()?;
         if remaining_idx >= leaf_len as u64 {

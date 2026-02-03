@@ -1,7 +1,7 @@
 """
 Example 10: Document Database
 
-Complete example: a simple document database using ZooParse.
+A simple document database implementation using ZooParse.
 """
 
 import os
@@ -25,12 +25,8 @@ class DocumentDB:
 
     def _init_db(self):
         try:
-            # Check if valid file
             zooparse.open(self.path, create=False).root
         except Exception:
-            # Init empty db
-            import os
-
             if os.path.exists(self.path):
                 try:
                     os.remove(self.path)
@@ -49,13 +45,10 @@ class DocumentDB:
             return zoo.commit()
 
     def _load_data(self) -> dict:
-        # Load and convert to mutable dict structure for modification
         zoo = self._open()
         try:
-            # Efficiently convert entire structure to python objects
             return zoo.root.to_python()
         except Exception:
-            # Handling empty or invalid root
             return {"collections": {}}
 
     def create_collection(self, name: str) -> None:
@@ -83,7 +76,6 @@ class DocumentDB:
     def find(self, collection: str, doc_id: str) -> dict | None:
         zoo = self._open()
         try:
-            # Lazy read - direct access is efficient
             return zoo.root["collections"][collection][doc_id]
         except Exception:
             return None
@@ -93,14 +85,11 @@ class DocumentDB:
         try:
             col = zoo.root["collections"][collection]
             results = []
-            # iterate keys because col is PyValueRef
             for doc_id in col.keys():
                 doc = col[doc_id]
-                # Convert doc to dict to add _id
                 if hasattr(doc, "to_python"):
                     py_doc = doc.to_python()
                 else:
-                    # Should be PyValueRef so to_python works
                     py_doc = dict(doc) if isinstance(doc, dict) else doc
 
                 py_doc["_id"] = doc_id

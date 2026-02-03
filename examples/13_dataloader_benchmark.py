@@ -8,7 +8,7 @@ import zooparse
 
 # Configuration
 N_SAMPLES = 5000
-SAMPLE_SIZE = 4 * 1024  # 4KB "thumbnails"
+SAMPLE_SIZE = 4 * 1024  # 4KB samples
 DATA_DIR = Path("benchmark_data")
 ZOO_FILE = "benchmark_data.zoo"
 
@@ -23,20 +23,18 @@ def generate_data():
 
     print(f"Generating {N_SAMPLES} samples ({SAMPLE_SIZE} bytes each)...")
 
-    # Generate data in memory first to be fair
     raw_data = [os.urandom(SAMPLE_SIZE) for _ in range(N_SAMPLES)]
 
-    # 1. Write as individual files (Traditional ImageFolder)
+    # Traditional ImageFolder-style
     start = time.perf_counter()
     for i, data in enumerate(raw_data):
         with open(DATA_DIR / f"{i}.bin", "wb") as f:
             f.write(data)
     print(f"Write Files time: {time.perf_counter() - start:.2f}s")
 
-    # 2. Write to ZooParse
+    # ZooParse
     start = time.perf_counter()
     zoo = zooparse.open(ZOO_FILE, create=True)
-    # Just store as a list of bytes
     zoo.root = raw_data
     zoo.commit()
     zoo.close()
@@ -64,7 +62,6 @@ def benchmark_files(indices):
 def benchmark_zoo(indices):
     print("\n--- ZooParse: Reading from single file (Random Shuffle) ---")
 
-    # Open once (Zero-copy open)
     zoo = zooparse.open(ZOO_FILE)
     root = zoo.root
 
@@ -72,7 +69,6 @@ def benchmark_zoo(indices):
 
     bytes_read = 0
     for idx in indices:
-        # Access list item by index
         data = root[idx]
         bytes_read += len(data)
 
@@ -84,24 +80,17 @@ def benchmark_zoo(indices):
 
 def run_comparison():
     try:
-        # Prepare
         indices = generate_data()
-
-        # Simulate "Shuffling" for training epoch
         random.shuffle(indices)
 
-        # Run Benchmarks
-        # Note: We run Files first so OS file cache might actually help it a bit,
-        # giving it the best possible chance.
+        # OS cache might favor files if run first
         file_speed = benchmark_files(indices)
         zoo_speed = benchmark_zoo(indices)
 
-        # Result
         speedup = zoo_speed / file_speed
-        print(f"\n🏆 ZooParse is {speedup:.2f}x faster than traditional file access.")
+        print(f"\nZooParse is {speedup:.2f}x faster than traditional file access.")
 
     finally:
-        # Cleanup
         if DATA_DIR.exists():
             shutil.rmtree(DATA_DIR)
         if os.path.exists(ZOO_FILE):
