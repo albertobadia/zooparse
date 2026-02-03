@@ -25,7 +25,9 @@ mod python_bindings {
                 | ZooError::UnsupportedVersion(_)
                 | ZooError::InvalidChecksum
                 | ZooError::InvalidTag(_)
-                | ZooError::InvalidUtf8(_) => PyValueError::new_err(err.to_string()),
+                | ZooError::InvalidUtf8(_)
+                | ZooError::OffsetOutOfBounds(_, _)
+                | ZooError::OutOfBounds(_, _) => PyValueError::new_err(err.to_string()),
                 _ => PyRuntimeError::new_err(err.to_string()),
             }
         }

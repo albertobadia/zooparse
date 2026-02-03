@@ -20,6 +20,9 @@ pub enum ZooError {
     #[error("Offset {0} out of bounds (file size: {1})")]
     OffsetOutOfBounds(u64, u64),
 
+    #[error("Memory access out of bounds: position {0}, size {1}")]
+    OutOfBounds(usize, usize),
+
     #[error("Max nesting depth exceeded ({0} levels)")]
     MaxNestingExceeded(u8),
 
