@@ -183,19 +183,119 @@ pub fn python_to_value(py: Python<'_>, obj: &PyObject) -> PyResult<ZooValue> {
     )))
 }
 
+pub(crate) fn direct_value_ref_to_python(
+    py: Python<'_>,
+    value_ref: ValueRef<'_>,
+    tag: ZooType,
+) -> PyResult<PyObject> {
+    match tag {
+        ZooType::Null => Ok(py.None()),
+        ZooType::Bool => Ok(value_ref
+            .as_bool_unchecked()
+            .into_pyobject(py)?
+            .to_owned()
+            .into_any()
+            .unbind()),
+        ZooType::U8 => Ok(value_ref
+            .as_u8_unchecked()
+            .into_pyobject(py)?
+            .to_owned()
+            .into_any()
+            .unbind()),
+        ZooType::U16 => Ok(value_ref
+            .as_u16_unchecked()
+            .into_pyobject(py)?
+            .to_owned()
+            .into_any()
+            .unbind()),
+        ZooType::U32 => Ok(value_ref
+            .as_u32_unchecked()
+            .into_pyobject(py)?
+            .to_owned()
+            .into_any()
+            .unbind()),
+        ZooType::U64 => Ok(value_ref
+            .as_u64_unchecked()
+            .into_pyobject(py)?
+            .to_owned()
+            .into_any()
+            .unbind()),
+        ZooType::I8 => Ok(value_ref
+            .as_i8_unchecked()
+            .into_pyobject(py)?
+            .to_owned()
+            .into_any()
+            .unbind()),
+        ZooType::I16 => Ok(value_ref
+            .as_i16_unchecked()
+            .into_pyobject(py)?
+            .to_owned()
+            .into_any()
+            .unbind()),
+        ZooType::I32 => Ok(value_ref
+            .as_i32_unchecked()
+            .into_pyobject(py)?
+            .to_owned()
+            .into_any()
+            .unbind()),
+        ZooType::I64 => Ok(value_ref
+            .as_i64_unchecked()
+            .into_pyobject(py)?
+            .to_owned()
+            .into_any()
+            .unbind()),
+        ZooType::F32 => Ok(value_ref
+            .as_f32_unchecked()
+            .into_pyobject(py)?
+            .to_owned()
+            .into_any()
+            .unbind()),
+        ZooType::F64 => Ok(value_ref
+            .as_f64_unchecked()
+            .into_pyobject(py)?
+            .to_owned()
+            .into_any()
+            .unbind()),
+        ZooType::String => {
+            let s = value_ref.as_str_unchecked()?;
+            Ok(PyString::new(py, s).into_any().unbind())
+        }
+        ZooType::Binary => {
+            let b = value_ref.as_binary_unchecked()?;
+            Ok(PyBytes::new(py, b).into_any().unbind())
+        }
+        _ => Err(PyRuntimeError::new_err(format!(
+            "Internal error: direct extraction not implemented for {:?}",
+            tag
+        ))),
+    }
+}
+
 pub fn extract_value(
     py: Python<'_>,
     reader_handle: Arc<RwLock<ZooReader>>,
     value_ref: ValueRef<'_>,
 ) -> PyResult<PyObject> {
     let tag = value_ref.tag()?;
-    if tag.is_primitive() || tag == ZooType::String || tag == ZooType::Binary || tag.is_compressed()
-    {
+    extract_value_with_tag(py, reader_handle, value_ref, tag)
+}
+
+pub(crate) fn extract_value_with_tag(
+    py: Python<'_>,
+    reader_handle: Arc<RwLock<ZooReader>>,
+    value_ref: ValueRef<'_>,
+    tag: ZooType,
+) -> PyResult<PyObject> {
+    if tag.is_primitive() || tag == ZooType::String || tag == ZooType::Binary {
+        return direct_value_ref_to_python(py, value_ref, tag);
+    }
+
+    if tag.is_compressed() {
         let py_ref = PyValueRef {
             reader: reader_handle,
             offset: value_ref.offset(),
         };
-        return py_ref.to_python(py);
+        return py_ref.to_python_with_tag(py, Some(tag));
     }
 
     let py_ref = PyValueRef {

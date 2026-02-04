@@ -46,26 +46,30 @@ impl<'a> ValueRef<'a> {
     }
 
     pub(crate) fn convert_with_depth(&self, depth: u8) -> Result<ZooValue> {
+        let tag = self.tag()?;
+        self.convert_with_depth_tagged(depth, tag)
+    }
+
+    pub(crate) fn convert_with_depth_tagged(&self, depth: u8, tag: ZooType) -> Result<ZooValue> {
         if depth == MAX_NESTING_DEPTH {
             return Err(ZooError::MaxNestingExceeded(depth));
         }
 
-        let tag = self.tag()?;
         match tag {
             ZooType::Null => Ok(ZooValue::Null),
-            ZooType::Bool => Ok(ZooValue::Bool(self.as_bool()?)),
-            ZooType::U8 => Ok(ZooValue::U8(self.as_u8()?)),
-            ZooType::U16 => Ok(ZooValue::U16(self.as_u16()?)),
-            ZooType::U32 => Ok(ZooValue::U32(self.as_u32()?)),
-            ZooType::U64 => Ok(ZooValue::U64(self.as_u64()?)),
-            ZooType::I8 => Ok(ZooValue::I8(self.as_i8()?)),
-            ZooType::I16 => Ok(ZooValue::I16(self.as_i16()?)),
-            ZooType::I32 => Ok(ZooValue::I32(self.as_i32()?)),
-            ZooType::I64 => Ok(ZooValue::I64(self.as_i64()?)),
-            ZooType::F32 => Ok(ZooValue::F32(self.as_f32()?)),
-            ZooType::F64 => Ok(ZooValue::F64(self.as_f64()?)),
-            ZooType::String => Ok(ZooValue::String(self.as_str()?.to_string())),
-            ZooType::Binary => Ok(ZooValue::Binary(self.as_binary()?.to_vec())),
+            ZooType::Bool => Ok(ZooValue::Bool(self.as_bool_unchecked())),
+            ZooType::U8 => Ok(ZooValue::U8(self.as_u8_unchecked())),
+            ZooType::U16 => Ok(ZooValue::U16(self.as_u16_unchecked())),
+            ZooType::U32 => Ok(ZooValue::U32(self.as_u32_unchecked())),
+            ZooType::U64 => Ok(ZooValue::U64(self.as_u64_unchecked())),
+            ZooType::I8 => Ok(ZooValue::I8(self.as_i8_unchecked())),
+            ZooType::I16 => Ok(ZooValue::I16(self.as_i16_unchecked())),
+            ZooType::I32 => Ok(ZooValue::I32(self.as_i32_unchecked())),
+            ZooType::I64 => Ok(ZooValue::I64(self.as_i64_unchecked())),
+            ZooType::F32 => Ok(ZooValue::F32(self.as_f32_unchecked())),
+            ZooType::F64 => Ok(ZooValue::F64(self.as_f64_unchecked())),
+            ZooType::String => Ok(ZooValue::String(self.as_str_unchecked()?.to_string())),
+            ZooType::Binary => Ok(ZooValue::Binary(self.as_binary_unchecked()?.to_vec())),
             ZooType::CompressedString => Ok(ZooValue::String(self.decompress_string()?)),
             ZooType::CompressedBinary => Ok(ZooValue::Binary(self.decompress_binary()?)),
             ZooType::BigList => Err(ZooError::Io(std::io::Error::other(
@@ -75,7 +79,7 @@ impl<'a> ValueRef<'a> {
                 Err(ZooError::InvalidTag(tag as u8))
             }
             ZooType::Array => {
-                let len = self.array_len()?;
+                let len = self.array_len_unchecked();
                 let alloc_size = len * std::mem::size_of::<ZooValue>();
                 if alloc_size > crate::constants::MAX_ALLOCATION_SIZE {
                     return Err(ZooError::AllocationLimitExceeded(
@@ -90,7 +94,7 @@ impl<'a> ValueRef<'a> {
                 Ok(ZooValue::Array(items))
             }
             ZooType::Object => {
-                let len = self.object_len()?;
+                let len = self.object_len_unchecked();
                 let alloc_size = len * std::mem::size_of::<(String, ZooValue)>();
                 if alloc_size > crate::constants::MAX_ALLOCATION_SIZE {
                     return Err(ZooError::AllocationLimitExceeded(
@@ -108,7 +112,7 @@ impl<'a> ValueRef<'a> {
             }
             _ if tag.is_packed() => match tag {
                 ZooType::PackedU8 => {
-                    let count = self.packed_len()?;
+                    let count = self.packed_len_unchecked();
                     if count > crate::constants::MAX_ALLOCATION_SIZE {
                         return Err(ZooError::AllocationLimitExceeded(
                             count,
@@ -123,7 +127,7 @@ impl<'a> ValueRef<'a> {
                     Ok(ZooValue::PackedU8(bytes[start..start + count].to_vec()))
                 }
                 ZooType::PackedI8 => {
-                    let count = self.packed_len()?;
+                    let count = self.packed_len_unchecked();
                     if count > crate::constants::MAX_ALLOCATION_SIZE {
                         return Err(ZooError::AllocationLimitExceeded(
                             count,

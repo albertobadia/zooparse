@@ -25,11 +25,17 @@ impl<'a> ValueRef<'a> {
 
         let mut curr_off = tree_root_off;
         let mut remaining_idx = index;
+        let mut items_per_branch = 1u64;
 
-        for h in (1..=height).rev() {
-            let items_per_branch = (page_size as u64).pow(h as u32);
+        // Pre-calculate items_per_branch for the top level
+        for _ in 0..height {
+            items_per_branch *= page_size as u64;
+        }
+
+        for _ in (1..=height).rev() {
             let child_idx = remaining_idx / items_per_branch;
             remaining_idx %= items_per_branch;
+            items_per_branch /= page_size as u64;
 
             let next_item_ref_off = curr_off + 16 + (child_idx * 8);
             curr_off = self.read_u64_at(next_item_ref_off)?;

@@ -48,8 +48,6 @@ impl ZooReader {
         let mut offset = file_size - FOOTER_SIZE as u64;
 
         loop {
-            // Search for MAGIC bytes backwards
-            // MAGIC is located in the last 8 bytes of the footer
             let magic_start = (offset + 56) as usize;
             if mmap[magic_start..magic_start + 8] == crate::constants::MAGIC {
                 let footer_bytes: &[u8; FOOTER_SIZE] = mmap
@@ -114,12 +112,5 @@ impl ZooReader {
 
     pub(crate) fn bytes(&self) -> &[u8] {
         &self.mmap
-    }
-
-    pub(crate) fn get_byte(&self, offset: usize) -> Result<u8> {
-        if offset >= self.mmap.len() {
-            return Err(ZooError::OutOfBounds(offset, self.mmap.len()));
-        }
-        Ok(self.mmap[offset])
     }
 }

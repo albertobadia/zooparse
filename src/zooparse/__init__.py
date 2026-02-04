@@ -23,8 +23,6 @@ from zooparse.zooparse_rust_core import (
 
 
 class CompressedValue:
-    """Wrapper for values to be compressed on write."""
-
     def __init__(self, value: Any, level: int = 3, min_size: int = 1024):
         self.value = value
         self.level = level
@@ -39,8 +37,6 @@ class CompressedValue:
 
 
 class ZooBigList:
-    """Efficient handling of large datasets using a native Rust backend."""
-
     def __init__(self, zoo: "ZooParse", page_size: int = 1024):
         self.zoo = zoo
         self._native = NativeZooBigList(page_size)
@@ -92,7 +88,6 @@ class ZooParse:
     @root.setter
     def root(self, value: Any) -> None:
         if isinstance(value, list) and not value:
-            # Initialize as an appendable BigList
             self._pending_root = ZooBigList(self)
             self._pending_offset = None
             return
@@ -154,7 +149,6 @@ class ZooParse:
         if self._writer is not None:
             return self._writer.current_size
         elif self._reader is not None:
-            # If we only have a reader, return the file size on disk
             path = Path(self._path)
             if path.exists():
                 return path.stat().st_size
@@ -166,16 +160,6 @@ class ZooParse:
         level: int = 3,
         min_size: int = 1024,
     ) -> Any:
-        """Mark a value for compression when written.
-
-        Args:
-            value: The value to compress (str, bytes, list, dict)
-            level: Compression level (1-22, default 3)
-            min_size: Minimum size in bytes to trigger compression (default 1024)
-
-        Returns:
-            A CompressedValue wrapper that will be compressed on write
-        """
         return CompressedValue(value, level, min_size)
 
     def close(self) -> None:

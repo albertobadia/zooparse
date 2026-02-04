@@ -4,19 +4,20 @@ use crate::error::{Result, ZooError};
 use crate::types::ZooType;
 
 macro_rules! define_as_num {
-    ($($name:ident, $ty:ty, $variant:ident, $size:expr),* $(,)?) => {
+    ($($name:ident, $unchecked_name:ident, $ty:ty, $variant:ident, $size:expr),* $(,)?) => {
         $(
             pub fn $name(&self) -> Result<$ty> {
                 let tag = self.tag()?;
                 if tag != ZooType::$variant {
                     return Err(ZooError::InvalidTag(tag as u8));
                 }
+                Ok(self.$unchecked_name())
+            }
+
+            pub(crate) fn $unchecked_name(&self) -> $ty {
                 let off = self.offset as usize + (8 - $size);
                 let bytes = self.reader.bytes();
-                if off + $size > bytes.len() {
-                    return Err(ZooError::OutOfBounds(off + $size, bytes.len()));
-                }
-                Ok(<$ty>::from_le_bytes(bytes[off..off + $size].try_into().unwrap()))
+                <$ty>::from_le_bytes(bytes[off..off + $size].try_into().unwrap())
             }
         )*
     }
@@ -36,8 +37,12 @@ impl<'a> ValueRef<'a> {
         if tag != ZooType::Bool {
             return Err(ZooError::InvalidTag(tag as u8));
         }
+        Ok(self.as_bool_unchecked())
+    }
+
+    pub(crate) fn as_bool_unchecked(&self) -> bool {
         let off = self.offset as usize + 7;
-        self.reader.get_byte(off).map(|b| b != 0)
+        self.reader.bytes()[off] != 0
     }
 
     pub fn as_u8(&self) -> Result<u8> {
@@ -45,7 +50,11 @@ impl<'a> ValueRef<'a> {
         if tag != ZooType::U8 {
             return Err(ZooError::InvalidTag(tag as u8));
         }
-        self.reader.get_byte(self.offset as usize + 7)
+        Ok(self.as_u8_unchecked())
+    }
+
+    pub(crate) fn as_u8_unchecked(&self) -> u8 {
+        self.reader.bytes()[self.offset as usize + 7]
     }
 
     pub fn as_i8(&self) -> Result<i8> {
@@ -53,12 +62,39 @@ impl<'a> ValueRef<'a> {
         if tag != ZooType::I8 {
             return Err(ZooError::InvalidTag(tag as u8));
         }
-        Ok(self.reader.get_byte(self.offset as usize + 7)? as i8)
+        Ok(self.as_i8_unchecked())
+    }
+
+    pub(crate) fn as_i8_unchecked(&self) -> i8 {
+        self.reader.bytes()[self.offset as usize + 7] as i8
     }
 
     define_as_num!(
-        as_u16, u16, U16, 2, as_i16, i16, I16, 2, as_u32, u32, U32, 4, as_i32, i32, I32, 4, as_f32,
-        f32, F32, 4,
+        as_u16,
+        as_u16_unchecked,
+        u16,
+        U16,
+        2,
+        as_i16,
+        as_i16_unchecked,
+        i16,
+        I16,
+        2,
+        as_u32,
+        as_u32_unchecked,
+        u32,
+        U32,
+        4,
+        as_i32,
+        as_i32_unchecked,
+        i32,
+        I32,
+        4,
+        as_f32,
+        as_f32_unchecked,
+        f32,
+        F32,
+        4
     );
 
     pub fn as_u64(&self) -> Result<u64> {
@@ -66,7 +102,12 @@ impl<'a> ValueRef<'a> {
         if tag != ZooType::U64 {
             return Err(ZooError::InvalidTag(tag as u8));
         }
-        self.read_u64_at(self.offset + 8)
+        Ok(self.as_u64_unchecked())
+    }
+
+    pub(crate) fn as_u64_unchecked(&self) -> u64 {
+        let off = (self.offset + 8) as usize;
+        u64::from_le_bytes(self.reader.bytes()[off..off + 8].try_into().unwrap())
     }
 
     pub fn as_i64(&self) -> Result<i64> {
@@ -74,7 +115,11 @@ impl<'a> ValueRef<'a> {
         if tag != ZooType::I64 {
             return Err(ZooError::InvalidTag(tag as u8));
         }
-        Ok(self.read_u64_at(self.offset + 8)? as i64)
+        Ok(self.as_i64_unchecked())
+    }
+
+    pub(crate) fn as_i64_unchecked(&self) -> i64 {
+        self.as_u64_unchecked() as i64
     }
 
     pub fn as_f64(&self) -> Result<f64> {
@@ -82,12 +127,12 @@ impl<'a> ValueRef<'a> {
         if tag != ZooType::F64 {
             return Err(ZooError::InvalidTag(tag as u8));
         }
-        let off = self.offset as usize + 8;
-        let bytes = self.reader.bytes();
-        if off + 8 > bytes.len() {
-            return Err(ZooError::OutOfBounds(off + 8, bytes.len()));
-        }
-        Ok(f64::from_le_bytes(bytes[off..off + 8].try_into().unwrap()))
+        Ok(self.as_f64_unchecked())
+    }
+
+    pub(crate) fn as_f64_unchecked(&self) -> f64 {
+        let off = (self.offset + 8) as usize;
+        f64::from_le_bytes(self.reader.bytes()[off..off + 8].try_into().unwrap())
     }
 
     pub fn as_str(&self) -> Result<&'a str> {
@@ -95,6 +140,10 @@ impl<'a> ValueRef<'a> {
         if tag != ZooType::String {
             return Err(ZooError::InvalidTag(tag as u8));
         }
+        self.as_str_unchecked()
+    }
+
+    pub(crate) fn as_str_unchecked(&self) -> Result<&'a str> {
         let length = self.read_u64_at(self.offset + 8)? as usize;
         if length > MAX_ALLOCATION_SIZE {
             return Err(ZooError::AllocationLimitExceeded(
@@ -116,6 +165,10 @@ impl<'a> ValueRef<'a> {
         if tag != ZooType::Binary {
             return Err(ZooError::InvalidTag(tag as u8));
         }
+        self.as_binary_unchecked()
+    }
+
+    pub(crate) fn as_binary_unchecked(&self) -> Result<&'a [u8]> {
         let length = self.read_u64_at(self.offset + 8)? as usize;
         if length > MAX_ALLOCATION_SIZE {
             return Err(ZooError::AllocationLimitExceeded(

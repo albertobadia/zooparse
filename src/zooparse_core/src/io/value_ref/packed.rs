@@ -9,11 +9,15 @@ impl<'a> ValueRef<'a> {
         if !tag.is_packed() {
             return Err(ZooError::InvalidTag(tag as u8));
         }
-        Ok(self.read_u64_at(self.offset + 8)? as usize)
+        Ok(self.packed_len_unchecked())
+    }
+
+    pub(crate) fn packed_len_unchecked(&self) -> usize {
+        self.read_u64_at(self.offset + 8).unwrap_or(0) as usize
     }
 
     pub fn packed_get(&self, index: usize) -> Result<ZooValue> {
-        let len = self.packed_len()?;
+        let len = self.packed_len_unchecked();
         if index >= len {
             return Err(ZooError::OutOfBounds(index, len));
         }
@@ -104,7 +108,7 @@ impl<'a> ValueRef<'a> {
         &self,
         item_size: usize,
     ) -> Result<Vec<T>> {
-        let count = self.packed_len()?;
+        let count = self.packed_len_unchecked();
         if count == 0 {
             return Ok(Vec::new());
         }

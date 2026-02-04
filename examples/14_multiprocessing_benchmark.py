@@ -1,0 +1,99 @@
+import multiprocessing as mp
+import os
+import random
+import time
+
+import zooparse
+
+
+def worker_task(path, indices, results_queue):
+    """Tarea de cada trabajador: abre el archivo y lee los índices asignados."""
+    try:
+        # Importante: Abrir el archivo dentro del proceso worker
+        zoo = zooparse.open(path)
+        root = zoo.root
+
+        count = 0
+        start_time = time.perf_counter()
+
+        for idx in indices:
+            _ = root[idx]
+            count += 1
+
+        end_time = time.perf_counter()
+        results_queue.put((count, end_time - start_time))
+    except Exception as e:
+        results_queue.put(e)
+
+
+def split_list(alist, n):
+    """Divide una lista en n trozos aproximadamente iguales."""
+    k, m = divmod(len(alist), n)
+    return [alist[i * k + min(i, m) : (i + 1) * k + min(i + 1, m)] for i in range(n)]
+
+
+def run_benchmark(path, num_workers, total_samples, max_index):
+    print(f"\n--- Probando con {num_workers} Workers ---")
+
+    # Generar índices aleatorios sin numpy
+    indices = [random.randint(0, max_index - 1) for _ in range(total_samples)]
+    chunks = split_list(indices, num_workers)
+
+    results_queue = mp.Queue()
+    processes = []
+
+    start_total = time.perf_counter()
+
+    for i in range(num_workers):
+        p = mp.Process(target=worker_task, args=(path, chunks[i], results_queue))
+        processes.append(p)
+        p.start()
+
+    total_count = 0
+    worker_times = []
+
+    for _ in range(num_workers):
+        res = results_queue.get()
+        if isinstance(res, Exception):
+            raise res
+        count, duration = res
+        total_count += count
+        worker_times.append(duration)
+
+    for p in processes:
+        p.join()
+
+    end_total = time.perf_counter()
+    total_duration = end_total - start_total
+
+    avg_speed = total_count / total_duration
+    print(f"Total leídos: {total_count}")
+    print(f"Tiempo Total: {total_duration:.4f}s")
+    print(f"Velocidad Agregada: {avg_speed:,.2f} items/sec")
+    if worker_times:
+        avg_worker = sum(worker_times) / len(worker_times)
+        print(f"Tiempo promedio por worker: {avg_worker:.4f}s")
+
+
+if __name__ == "__main__":
+    PATH = "large_zoo.zoo"
+    if not os.path.exists(PATH):
+        print(f"Error: {PATH} no encontrado. Ejecuta primero generate_zoo.py")
+        exit(1)
+
+    # Obtener el largo del archivo para los índices
+    zoo = zooparse.open(PATH)
+    MAX_INDEX = len(zoo.root)
+    zoo.close()
+
+    TOTAL_SAMPLES = 200_000
+
+    # Probamos con 1 worker (Basal)
+    run_benchmark(PATH, 1, TOTAL_SAMPLES, MAX_INDEX)
+
+    # Probamos con 4 workers
+    run_benchmark(PATH, 4, TOTAL_SAMPLES, MAX_INDEX)
+
+    # Probamos con el máximo de CPUs
+    cpus = mp.cpu_count()
+    run_benchmark(PATH, cpus, TOTAL_SAMPLES, MAX_INDEX)

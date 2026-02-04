@@ -20,6 +20,8 @@ pub struct PyValueRefIter {
     pub(crate) length: u64,
     pub(crate) tag: ZooType,
     pub(crate) iter_type: IterType,
+    pub(crate) biglist_leaf_off: Option<u64>,
+    pub(crate) biglist_leaf_start_idx: u64,
 }
 
 #[pymethods]
@@ -41,7 +43,47 @@ impl PyValueRefIter {
                 extract_value(py, self.reader.clone(), item_ref)?
             }
             ZooType::BigList => {
-                let item_ref = value_ref.biglist_get(self.index)?;
+                let (page_size, height, _, _) = value_ref.biglist_meta()?;
+
+                let in_cached_leaf = if self.biglist_leaf_off.is_some() {
+                    self.index >= self.biglist_leaf_start_idx
+                        && self.index < self.biglist_leaf_start_idx + (page_size as u64)
+                } else {
+                    false
+                };
+
+                if !in_cached_leaf {
+                    let mut curr_off = value_ref.biglist_meta()?.3;
+                    let mut items_per_branch = 1u64;
+                    for _ in 0..height {
+                        items_per_branch *= page_size as u64;
+                    }
+
+                    let mut remaining_idx = self.index;
+                    for _ in 0..height {
+                        let child_idx = remaining_idx / items_per_branch;
+                        remaining_idx %= items_per_branch;
+                        items_per_branch /= page_size as u64;
+                        curr_off = value_ref.read_u64_at(curr_off + 16 + (child_idx * 8))?;
+                    }
+
+                    self.biglist_leaf_off = Some(curr_off);
+                    self.biglist_leaf_start_idx = self.index - (self.index % (page_size as u64));
+                }
+
+                let leaf_off = self.biglist_leaf_off.unwrap();
+                let idx_in_leaf = (self.index - self.biglist_leaf_start_idx) as usize;
+                let leaf_ref = ValueRef::new(&reader, leaf_off);
+
+                let leaf_len = leaf_ref.array_len_unchecked();
+                if idx_in_leaf >= leaf_len {
+                    return Err(PyRuntimeError::new_err(
+                        "Iterator out of bounds in BigList leaf",
+                    ));
+                }
+
+                let item_off = leaf_ref.read_u64_at(leaf_off + 16 + (idx_in_leaf as u64 * 8))?;
+                let item_ref = ValueRef::new(&reader, item_off);
                 extract_value(py, self.reader.clone(), item_ref)?
             }
             ZooType::Object => match self.iter_type {

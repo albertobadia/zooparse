@@ -17,6 +17,25 @@ pub struct PyValueRef {
     pub(crate) reader: Arc<RwLock<ZooReader>>,
     pub(crate) offset: u64,
 }
+impl PyValueRef {
+    pub(crate) fn to_python_with_tag(
+        &self,
+        py: Python<'_>,
+        tag: Option<ZooType>,
+    ) -> PyResult<PyObject> {
+        let reader = self
+            .reader
+            .read()
+            .map_err(|_| PyRuntimeError::new_err("Poisoned lock"))?;
+        let value_ref = ValueRef::new(&reader, self.offset);
+        let zoo_value = if let Some(t) = tag {
+            value_ref.convert_with_depth_tagged(0, t)?
+        } else {
+            value_ref.to_value()?
+        };
+        zoo_value_to_python(py, zoo_value)
+    }
+}
 
 #[pymethods]
 impl PyValueRef {
@@ -121,13 +140,7 @@ impl PyValueRef {
     }
 
     pub fn to_python(&self, py: Python<'_>) -> PyResult<PyObject> {
-        let reader = self
-            .reader
-            .read()
-            .map_err(|_| PyRuntimeError::new_err("Poisoned lock"))?;
-        let value_ref = ValueRef::new(&reader, self.offset);
-        let zoo_value = value_ref.to_value()?;
-        zoo_value_to_python(py, zoo_value)
+        self.to_python_with_tag(py, None)
     }
 
     fn __getitem__(&self, key: &Bound<'_, PyAny>, py: Python<'_>) -> PyResult<PyObject> {
@@ -292,6 +305,8 @@ impl PyValueRef {
             length,
             tag,
             iter_type: IterType::Items,
+            biglist_leaf_off: None,
+            biglist_leaf_start_idx: 0,
         }
         .into_pyobject(py)?
         .into_any()
@@ -317,6 +332,8 @@ impl PyValueRef {
             length,
             tag,
             iter_type: IterType::Values,
+            biglist_leaf_off: None,
+            biglist_leaf_start_idx: 0,
         }
         .into_pyobject(py)?
         .into_any()
@@ -428,6 +445,8 @@ impl PyValueRef {
             length,
             tag,
             iter_type: IterType::Keys,
+            biglist_leaf_off: None,
+            biglist_leaf_start_idx: 0,
         }
         .into_pyobject(py)?
         .into_any()
@@ -452,6 +471,8 @@ impl PyValueRef {
                     length,
                     tag,
                     iter_type: IterType::Values,
+                    biglist_leaf_off: None,
+                    biglist_leaf_start_idx: 0,
                 }
                 .into_pyobject(py)?
                 .into_any()
@@ -466,6 +487,8 @@ impl PyValueRef {
                     length,
                     tag,
                     iter_type: IterType::Values,
+                    biglist_leaf_off: None,
+                    biglist_leaf_start_idx: 0,
                 }
                 .into_pyobject(py)?
                 .into_any()
@@ -480,6 +503,8 @@ impl PyValueRef {
                     length,
                     tag,
                     iter_type: IterType::Values,
+                    biglist_leaf_off: None,
+                    biglist_leaf_start_idx: 0,
                 }
                 .into_pyobject(py)?
                 .into_any()
@@ -492,6 +517,8 @@ impl PyValueRef {
                 length: value_ref.object_len()? as u64,
                 tag,
                 iter_type: IterType::Keys,
+                biglist_leaf_off: None,
+                biglist_leaf_start_idx: 0,
             }
             .into_pyobject(py)?
             .into_any()

@@ -9,7 +9,11 @@ impl<'a> ValueRef<'a> {
         if tag != ZooType::Array {
             return Err(ZooError::InvalidTag(tag as u8));
         }
-        Ok(self.read_u64_at(self.offset + 8)? as usize)
+        Ok(self.array_len_unchecked())
+    }
+
+    pub(crate) fn array_len_unchecked(&self) -> usize {
+        self.read_u64_at(self.offset + 8).unwrap_or(0) as usize
     }
 
     pub fn array_get(&self, index: usize) -> Result<ValueRef<'a>> {
@@ -27,7 +31,11 @@ impl<'a> ValueRef<'a> {
         if tag != ZooType::Object {
             return Err(ZooError::InvalidTag(tag as u8));
         }
-        Ok(self.read_u64_at(self.offset + 8)? as usize)
+        Ok(self.object_len_unchecked())
+    }
+
+    pub(crate) fn object_len_unchecked(&self) -> usize {
+        self.read_u64_at(self.offset + 8).unwrap_or(0) as usize
     }
 
     pub fn object_get(&self, key: &str) -> Result<Option<ValueRef<'a>>> {
@@ -45,7 +53,7 @@ impl<'a> ValueRef<'a> {
             let entry_off = entries_start + (mid as u64 * 16);
             let key_off = self.read_u64_at(entry_off)?;
             let key_ref = ValueRef::new(self.reader, key_off);
-            let stored_key = key_ref.as_str()?;
+            let stored_key = key_ref.as_str_unchecked()?;
 
             match stored_key.cmp(key) {
                 std::cmp::Ordering::Equal => {
