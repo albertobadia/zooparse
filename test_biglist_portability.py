@@ -2,6 +2,7 @@ import os
 
 from zooparse import ZooBigList, ZooParse
 
+
 FILE = "portability_test.zoo"
 if os.path.exists(FILE):
     os.remove(FILE)

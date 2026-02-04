@@ -2,6 +2,7 @@ import pathlib
 
 import zooparse
 
+
 current_dir = pathlib.Path(__file__).parent.absolute()
 input_path = str(current_dir / "sample_data/large_zoo.zoo")
 

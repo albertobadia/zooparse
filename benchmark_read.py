@@ -3,6 +3,7 @@ import time
 
 import zooparse
 
+
 FILENAME = "large_zoo.zoo"
 RANDOM_SAMPLES = 1000
 SEQUENTIAL_COUNT = 10000

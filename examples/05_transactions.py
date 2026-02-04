@@ -7,6 +7,7 @@ Each commit creates a new transaction without overwriting previous data.
 
 import zooparse
 
+
 path = "transactions.zoo"
 
 # ZooParse.open automatically handles creation and appending

@@ -6,6 +6,7 @@ Demonstrates all supported primitive types in ZooParse.
 
 import zooparse
 
+
 path = "primitives.zoo"
 
 data = {

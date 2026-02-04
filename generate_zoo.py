@@ -5,6 +5,7 @@ import time
 
 import zooparse
 
+
 OUTPUT_FILE = "large_zoo.zoo"
 CHUNK_SIZE = 10000
 FLUSH_INTERVAL_MB = 1000

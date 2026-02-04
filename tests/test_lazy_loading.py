@@ -5,6 +5,7 @@ import pytest
 
 from zooparse import ZooReader, ZooWriter
 
+
 PyZooReader = ZooReader
 PyZooWriter = ZooWriter
 

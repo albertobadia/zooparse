@@ -2,7 +2,15 @@ use crate::python::conversion::{extract_value, zoo_value_to_python};
 use crate::{ValueRef, ZooReader, ZooType};
 use pyo3::exceptions::PyRuntimeError;
 use pyo3::prelude::*;
+use pyo3::types::PyString;
 use std::sync::{Arc, RwLock};
+
+#[derive(Clone, Copy, PartialEq)]
+pub enum IterType {
+    Keys,
+    Values,
+    Items,
+}
 
 #[pyclass]
 pub struct PyValueRefIter {
@@ -11,6 +19,7 @@ pub struct PyValueRefIter {
     pub(crate) index: u64,
     pub(crate) length: u64,
     pub(crate) tag: ZooType,
+    pub(crate) iter_type: IterType,
 }
 
 #[pymethods]
@@ -35,6 +44,22 @@ impl PyValueRefIter {
                 let item_ref = value_ref.biglist_get(self.index)?;
                 extract_value(py, self.reader.clone(), item_ref)?
             }
+            ZooType::Object => match self.iter_type {
+                IterType::Keys => {
+                    let (key, _) = value_ref.object_get_entry_at(self.index as usize)?;
+                    PyString::new(py, key).into_any().unbind()
+                }
+                IterType::Values => {
+                    let (_, val_ref) = value_ref.object_get_entry_at(self.index as usize)?;
+                    extract_value(py, self.reader.clone(), val_ref)?
+                }
+                IterType::Items => {
+                    let (key, val_ref) = value_ref.object_get_entry_at(self.index as usize)?;
+                    let key_py = PyString::new(py, key).into_any();
+                    let val_py = extract_value(py, self.reader.clone(), val_ref)?;
+                    (key_py, val_py).into_pyobject(py)?.into_any().unbind()
+                }
+            },
             _ if self.tag.is_packed() => {
                 let val = value_ref.packed_get(self.index as usize)?;
                 zoo_value_to_python(py, val)?

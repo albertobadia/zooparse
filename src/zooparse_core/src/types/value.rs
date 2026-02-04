@@ -28,8 +28,8 @@ pub enum ZooValue {
     PackedI64(Vec<i64>),
     PackedF32(Vec<f32>),
     PackedF64(Vec<f64>),
-    CompressedString(String, i32),
-    CompressedBinary(Vec<u8>, i32),
+    CompressedString(String, i32, usize),
+    CompressedBinary(Vec<u8>, i32, usize),
     BigList(Vec<ZooValue>),
 }
 
@@ -72,8 +72,8 @@ impl ZooValue {
             Self::PackedI64(_) => ZooType::PackedI64,
             Self::PackedF32(_) => ZooType::PackedF32,
             Self::PackedF64(_) => ZooType::PackedF64,
-            Self::CompressedString(_, _) => ZooType::CompressedString,
-            Self::CompressedBinary(_, _) => ZooType::CompressedBinary,
+            Self::CompressedString(_, _, _) => ZooType::CompressedString,
+            Self::CompressedBinary(_, _, _) => ZooType::CompressedBinary,
             Self::BigList(_) => ZooType::BigList,
         }
     }

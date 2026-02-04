@@ -8,6 +8,7 @@ import time
 
 import zooparse
 
+
 path = "large.zoo"
 
 records = [{"id": i, "name": f"User_{i}", "score": i * 1.5} for i in range(10000)]

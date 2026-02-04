@@ -6,6 +6,7 @@ Demonstrates arrays and nested data structures.
 
 import zooparse
 
+
 path = "nested.zoo"
 
 data = {

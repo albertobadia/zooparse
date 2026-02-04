@@ -9,6 +9,7 @@ from datetime import datetime
 
 import zooparse
 
+
 LOG_PATH = "events.zoo"
 
 

@@ -5,7 +5,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use crate::constants::{FOOTER_SIZE, HEADER_SIZE};
 use crate::error::{Result, ZooError};
-use crate::types::{FileFooter, FileHeader};
+use crate::types::{FileFooter, FileHeader, ZooType};
 
 pub(crate) mod complex;
 pub(crate) mod primitives;
@@ -112,5 +112,15 @@ impl ZooWriter {
         self.buffer.clear();
 
         Ok(new_transaction_id)
+    }
+
+    pub(crate) fn prepare_tagged_write(&mut self, tag: ZooType, padding: usize) -> u64 {
+        self.write_padding();
+        let offset = self.current_offset();
+        self.buffer.push(tag as u8);
+        if padding > 0 {
+            self.buffer.extend(std::iter::repeat_n(0u8, padding));
+        }
+        offset
     }
 }

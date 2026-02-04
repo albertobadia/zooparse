@@ -5,6 +5,7 @@ import pytest
 
 from zooparse import ZooReader, ZooWriter
 
+
 # Constants from Rust implementation (reverse engineered or known)
 FOOTER_SIZE = 64
 HEADER_SIZE = 64
@@ -111,7 +112,7 @@ def test_oom_protection():
         writer.commit(offset)
 
         reader = ZooReader(path)
-        root_off = reader.root.offset()
+        root_off = reader.root.offset
 
         # Corrupt the length of the string at root_off + 8
         with open(path, "r+b") as f:

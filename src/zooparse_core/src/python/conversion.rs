@@ -6,9 +6,9 @@ use crate::ValueRef;
 use crate::ZooReader;
 use crate::ZooType;
 use crate::ZooValue;
-use pyo3::exceptions::PyValueError;
+use pyo3::exceptions::{PyRuntimeError, PyValueError};
 use pyo3::prelude::*;
-use pyo3::types::{PyBool, PyBytes, PyDict, PyList, PyString};
+use pyo3::types::{PyBytes, PyDict, PyList, PyString};
 use std::sync::{Arc, RwLock};
 
 pub fn zoo_value_to_python(py: Python<'_>, value: ZooValue) -> PyResult<PyObject> {
@@ -51,15 +51,11 @@ pub fn zoo_value_to_python(py: Python<'_>, value: ZooValue) -> PyResult<PyObject
         ZooValue::PackedI64(v) => Ok(PyList::new(py, v)?.into_any().unbind()),
         ZooValue::PackedF32(v) => Ok(PyList::new(py, v)?.into_any().unbind()),
         ZooValue::PackedF64(v) => Ok(PyList::new(py, v)?.into_any().unbind()),
-        ZooValue::CompressedString(v, _) => Ok(PyString::new(py, &v).into_any().unbind()),
-        ZooValue::CompressedBinary(v, _) => Ok(PyBytes::new(py, &v).into_any().unbind()),
-        ZooValue::BigList(items) => {
-            let list = PyList::empty(py);
-            for item in items {
-                list.append(zoo_value_to_python(py, item)?)?;
-            }
-            Ok(list.into_any().unbind())
-        }
+        ZooValue::CompressedString(v, _, _) => Ok(PyString::new(py, &v).into_any().unbind()),
+        ZooValue::CompressedBinary(v, _, _) => Ok(PyBytes::new(py, &v).into_any().unbind()),
+        ZooValue::BigList(_) => Err(PyRuntimeError::new_err(
+            "BigList cannot be materialized to Python - use lazy access via ValueRef",
+        )),
     }
 }
 
@@ -74,20 +70,20 @@ pub fn python_to_value(py: Python<'_>, obj: &PyObject) -> PyResult<ZooValue> {
         return python_to_value(py, &v.borrow().to_python(py)?);
     }
 
-    if let Ok(v) = bound.downcast::<PyBool>() {
-        return Ok(ZooValue::Bool(v.is_true()));
+    if bound.is_instance_of::<pyo3::types::PyBool>() {
+        return Ok(ZooValue::Bool(bound.extract::<bool>()?));
     }
 
-    if let Ok(v) = obj.extract::<i64>(py) {
-        return Ok(ZooValue::I64(v));
+    if bound.is_instance_of::<pyo3::types::PyInt>() {
+        return Ok(ZooValue::I64(bound.extract::<i64>()?));
     }
 
-    if let Ok(v) = obj.extract::<f64>(py) {
-        return Ok(ZooValue::F64(v));
+    if bound.is_instance_of::<pyo3::types::PyFloat>() {
+        return Ok(ZooValue::F64(bound.extract::<f64>()?));
     }
 
-    if let Ok(v) = obj.extract::<String>(py) {
-        return Ok(ZooValue::String(v));
+    if bound.is_instance_of::<PyString>() {
+        return Ok(ZooValue::String(bound.extract::<String>()?));
     }
 
     if let Ok(list) = bound.downcast::<PyList>() {
@@ -157,14 +153,22 @@ pub fn python_to_value(py: Python<'_>, obj: &PyObject) -> PyResult<ZooValue> {
         if let Ok(s) = inner_bound.downcast::<PyString>() {
             let s_str = s.to_str()?;
             if s_str.len() >= min_size {
-                return Ok(ZooValue::CompressedString(s_str.to_string(), level));
+                return Ok(ZooValue::CompressedString(
+                    s_str.to_string(),
+                    level,
+                    min_size,
+                ));
             } else {
                 return Ok(ZooValue::String(s_str.to_string()));
             }
         } else if let Ok(b) = inner_bound.downcast::<PyBytes>() {
             let b_bytes = b.as_bytes();
             if b_bytes.len() >= min_size {
-                return Ok(ZooValue::CompressedBinary(b_bytes.to_vec(), level));
+                return Ok(ZooValue::CompressedBinary(
+                    b_bytes.to_vec(),
+                    level,
+                    min_size,
+                ));
             } else {
                 return Ok(ZooValue::Binary(b_bytes.to_vec()));
             }

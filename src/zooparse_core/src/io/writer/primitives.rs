@@ -7,10 +7,7 @@ macro_rules! define_write_primitive {
     ($($name:ident, $ty:ty, $variant:ident, $padding:expr),* $(,)?) => {
         $(
             pub fn $name(&mut self, value: $ty) -> u64 {
-                self.write_padding();
-                let offset = self.current_offset();
-                self.buffer.push(ZooType::$variant as u8);
-                self.buffer.extend([0u8; $padding]);
+                let offset = self.prepare_tagged_write(ZooType::$variant, $padding);
                 self.buffer.extend(value.to_le_bytes());
                 offset
             }
@@ -31,7 +28,9 @@ impl ZooWriter {
     pub(crate) fn write_padding(&mut self) {
         let aligned = align_offset(self.current_offset());
         let padding = (aligned - self.current_offset()) as usize;
-        self.buffer.extend(std::iter::repeat_n(0u8, padding));
+        if padding > 0 {
+            self.buffer.resize(self.buffer.len() + padding, 0);
+        }
     }
 
     define_write_primitive!(
@@ -41,18 +40,11 @@ impl ZooWriter {
     );
 
     pub fn write_null(&mut self) -> u64 {
-        self.write_padding();
-        let offset = self.current_offset();
-        self.buffer.push(ZooType::Null as u8);
-        self.buffer.extend([0u8; 7]);
-        offset
+        self.prepare_tagged_write(ZooType::Null, 7)
     }
 
     pub fn write_bool(&mut self, value: bool) -> u64 {
-        self.write_padding();
-        let offset = self.current_offset();
-        self.buffer.push(ZooType::Bool as u8);
-        self.buffer.extend([0u8; 6]);
+        let offset = self.prepare_tagged_write(ZooType::Bool, 6);
         self.buffer.push(if value { 1 } else { 0 });
         offset
     }
@@ -62,10 +54,7 @@ impl ZooWriter {
         if bytes.len() as u64 > MAX_STRING_LENGTH {
             return Err(ZooError::LengthExceedsLimit(bytes.len() as u64));
         }
-        self.write_padding();
-        let offset = self.current_offset();
-        self.buffer.push(ZooType::String as u8);
-        self.buffer.extend([0u8; 7]);
+        let offset = self.prepare_tagged_write(ZooType::String, 7);
         self.buffer.extend((bytes.len() as u64).to_le_bytes());
         self.buffer.extend_from_slice(bytes);
         Ok(offset)
@@ -75,10 +64,7 @@ impl ZooWriter {
         if value.len() as u64 > MAX_BINARY_LENGTH {
             return Err(ZooError::LengthExceedsLimit(value.len() as u64));
         }
-        self.write_padding();
-        let offset = self.current_offset();
-        self.buffer.push(ZooType::Binary as u8);
-        self.buffer.extend([0u8; 7]);
+        let offset = self.prepare_tagged_write(ZooType::Binary, 7);
         self.buffer.extend((value.len() as u64).to_le_bytes());
         self.buffer.extend_from_slice(value);
         Ok(offset)

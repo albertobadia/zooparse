@@ -41,28 +41,34 @@ impl ZooReader {
 
     fn find_valid_footer(mmap: &Mmap) -> Result<(FileFooter, u64)> {
         let file_size = mmap.len() as u64;
+        if file_size < (HEADER_SIZE + FOOTER_SIZE) as u64 {
+            return Err(ZooError::FileTooSmall);
+        }
+
         let mut offset = file_size - FOOTER_SIZE as u64;
 
         loop {
-            if offset < HEADER_SIZE as u64 {
-                return Err(ZooError::NoValidFooter);
-            }
+            // Search for MAGIC bytes backwards
+            // MAGIC is located in the last 8 bytes of the footer
+            let magic_start = (offset + 56) as usize;
+            if mmap[magic_start..magic_start + 8] == crate::constants::MAGIC {
+                let footer_bytes: &[u8; FOOTER_SIZE] = mmap
+                    [offset as usize..(offset + FOOTER_SIZE as u64) as usize]
+                    .try_into()
+                    .unwrap();
 
-            let footer_bytes: &[u8; FOOTER_SIZE] = mmap
-                [offset as usize..(offset + FOOTER_SIZE as u64) as usize]
-                .try_into()
-                .unwrap();
-
-            match FileFooter::from_bytes(footer_bytes) {
-                Ok(footer) => return Ok((footer, offset)),
-                Err(_) => {
-                    if offset < FOOTER_SIZE as u64 {
-                        return Err(ZooError::NoValidFooter);
-                    }
-                    offset -= FOOTER_SIZE as u64;
+                if let Ok(footer) = FileFooter::from_bytes(footer_bytes) {
+                    return Ok((footer, offset));
                 }
             }
+
+            if offset <= HEADER_SIZE as u64 {
+                break;
+            }
+            offset -= 1;
         }
+
+        Err(ZooError::NoValidFooter)
     }
 
     pub fn header(&self) -> &FileHeader {

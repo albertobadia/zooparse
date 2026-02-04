@@ -5,49 +5,25 @@ from typing import Any
 
 from zooparse.zooparse_rust_core import (
     PyPackedF32 as PackedF32,
-)
-from zooparse.zooparse_rust_core import (
     PyPackedF64 as PackedF64,
-)
-from zooparse.zooparse_rust_core import (
     PyPackedI8 as PackedI8,
-)
-from zooparse.zooparse_rust_core import (
     PyPackedI16 as PackedI16,
-)
-from zooparse.zooparse_rust_core import (
     PyPackedI32 as PackedI32,
-)
-from zooparse.zooparse_rust_core import (
     PyPackedI64 as PackedI64,
-)
-from zooparse.zooparse_rust_core import (
     PyPackedU8 as PackedU8,
-)
-from zooparse.zooparse_rust_core import (
     PyPackedU16 as PackedU16,
-)
-from zooparse.zooparse_rust_core import (
     PyPackedU32 as PackedU32,
-)
-from zooparse.zooparse_rust_core import (
     PyPackedU64 as PackedU64,
-)
-from zooparse.zooparse_rust_core import (
     PyZooReader as ZooReader,
-)
-from zooparse.zooparse_rust_core import (
     PyZooWriter as ZooWriter,
-)
-from zooparse.zooparse_rust_core import (
     SmallArray,
+    ZooBigList as NativeZooBigList,
     get_version,
 )
-from zooparse.zooparse_rust_core import ZooBigList as NativeZooBigList
 
 
 class CompressedValue:
-    """Wrapper for values that should be compressed when written."""
+    """Wrapper for values to be compressed on write."""
 
     def __init__(self, value: Any, level: int = 3, min_size: int = 1024):
         self.value = value
@@ -63,7 +39,7 @@ class CompressedValue:
 
 
 class ZooBigList:
-    """Handling massive datasets with native Rust backend."""
+    """Efficient handling of large datasets using a native Rust backend."""
 
     def __init__(self, zoo: "ZooParse", page_size: int = 1024):
         self.zoo = zoo
@@ -116,7 +92,7 @@ class ZooParse:
     @root.setter
     def root(self, value: Any) -> None:
         if isinstance(value, list) and not value:
-            # If someone sets root = [], assume they want an appendable BigList
+            # Initialize as an appendable BigList
             self._pending_root = ZooBigList(self)
             self._pending_offset = None
             return
@@ -155,19 +131,17 @@ class ZooParse:
     def commit(self, offset: int | None = None) -> int:
         writer = self._ensure_writer()
 
-        # If we have a pending BigList root, finish it first
         if offset is None and isinstance(self._pending_root, ZooBigList):
             offset = self._pending_root._native.finish(writer)
 
         commit_offset = offset if offset is not None else self._pending_offset
         if commit_offset is None:
             raise RuntimeError("No pending write to commit")
+
         tx_id = writer.commit(commit_offset)
         self._pending_offset = None
         self._pending_root = None
-        # Always recreate reader to ensure fresh mmap and valid footer
-        # This works around potential issues with in-place refresh
-        self._reader = ZooReader(self._path)
+        self.refresh()
         return tx_id
 
     def get_at(self, offset: int) -> Any:

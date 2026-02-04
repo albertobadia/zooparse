@@ -100,7 +100,10 @@ impl<'a> ValueRef<'a> {
         }
     }
 
-    pub(crate) fn read_packed<T: Copy + Default>(&self, item_size: usize) -> Result<Vec<T>> {
+    pub(crate) fn read_packed<T: Copy + Default + ByteConvertible>(
+        &self,
+        item_size: usize,
+    ) -> Result<Vec<T>> {
         let count = self.packed_len()?;
         if count == 0 {
             return Ok(Vec::new());
@@ -117,10 +120,32 @@ impl<'a> ValueRef<'a> {
         if start + total > bytes.len() {
             return Err(ZooError::OutOfBounds(start + total, bytes.len()));
         }
-        unsafe {
-            let ptr = bytes.as_ptr().add(start) as *const T;
-            let slice = std::slice::from_raw_parts(ptr, count);
-            Ok(slice.to_vec())
+
+        let mut result = Vec::with_capacity(count);
+        for i in 0..count {
+            let offset = start + (i * item_size);
+            let chunk = &bytes[offset..offset + item_size];
+            result.push(T::from_le_bytes(chunk));
         }
+        Ok(result)
     }
 }
+
+pub(crate) trait ByteConvertible {
+    fn from_le_bytes(bytes: &[u8]) -> Self;
+}
+
+macro_rules! impl_byte_convertible {
+    ($($t:ty),*) => {
+        $(
+            impl ByteConvertible for $t {
+                fn from_le_bytes(bytes: &[u8]) -> Self {
+                    let array = bytes.try_into().unwrap();
+                    <$t>::from_le_bytes(array)
+                }
+            }
+        )*
+    };
+}
+
+impl_byte_convertible!(u16, u32, u64, i16, i32, i64, f32, f64);

@@ -207,22 +207,32 @@ py_writer_impl!({
         Ok(writer.write_biglist(page_size, height, length, tree_root_offset)?)
     }
 
-    #[pyo3(signature = (value, level=3))]
-    fn write_compressed_string(&mut self, value: &str, level: i32) -> PyResult<u64> {
+    #[pyo3(signature = (value, level=3, min_size=1024))]
+    fn write_compressed_string(
+        &mut self,
+        value: &str,
+        level: i32,
+        min_size: usize,
+    ) -> PyResult<u64> {
         let writer = self
             .inner
             .as_mut()
             .ok_or_else(|| PyRuntimeError::new_err("Writer already closed"))?;
-        Ok(writer.write_compressed_string(value, level)?)
+        Ok(writer.write_compressed_string(value, level, min_size)?)
     }
 
-    #[pyo3(signature = (value, level=3))]
-    fn write_compressed_binary(&mut self, value: &[u8], level: i32) -> PyResult<u64> {
+    #[pyo3(signature = (value, level=3, min_size=1024))]
+    fn write_compressed_binary(
+        &mut self,
+        value: &[u8],
+        level: i32,
+        min_size: usize,
+    ) -> PyResult<u64> {
         let writer = self
             .inner
             .as_mut()
             .ok_or_else(|| PyRuntimeError::new_err("Writer already closed"))?;
-        Ok(writer.write_compressed_binary(value, level)?)
+        Ok(writer.write_compressed_binary(value, level, min_size)?)
     }
 
     fn __enter__(slf: PyRef<'_, Self>) -> PyRef<'_, Self> {

@@ -6,6 +6,7 @@ Demonstrates opening an existing file and adding new transactions.
 
 import zooparse
 
+
 path = "append.zoo"
 
 # First write (creates file)

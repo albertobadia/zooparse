@@ -7,9 +7,11 @@ Demonstrates selective compression of large values with zstd.
 import os
 import sys
 
+
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "src"))
 
 import zooparse
+
 
 DB_PATH = "compressed_data.zoo"
 

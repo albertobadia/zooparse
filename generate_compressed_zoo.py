@@ -5,6 +5,7 @@ import time
 
 import zooparse
 
+
 OUTPUT_FILE = "compressed_zoo.zoo"
 CHUNK_SIZE = 5000
 TARGET_GB = 10

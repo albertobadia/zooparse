@@ -2,14 +2,14 @@ use crate::python::conversion::{extract_value, zoo_value_to_python};
 use crate::{ValueRef, ZooError, ZooReader, ZooType};
 use pyo3::exceptions::{PyIndexError, PyKeyError, PyRuntimeError};
 use pyo3::prelude::*;
-use pyo3::types::{PyAny, PyDict, PyList, PySlice, PyString};
+use pyo3::types::{PyAny, PyDict, PyList, PySlice};
 use std::sync::{Arc, RwLock};
 
 pub(crate) mod types;
 
 pub use self::types::{
-    PyPackedF32, PyPackedF64, PyPackedI8, PyPackedI16, PyPackedI32, PyPackedI64, PyPackedU8,
-    PyPackedU16, PyPackedU32, PyPackedU64, PySmallArray, PyValueRefIter,
+    IterType, PyPackedF32, PyPackedF64, PyPackedI8, PyPackedI16, PyPackedI32, PyPackedI64,
+    PyPackedU8, PyPackedU16, PyPackedU32, PyPackedU64, PySmallArray, PyValueRefIter,
 };
 
 #[pyclass]
@@ -71,13 +71,33 @@ impl PyValueRef {
     }
 
     #[getter]
-    fn __ref__(&self) -> u64 {
+    fn offset(&self) -> u64 {
         self.offset
     }
 
     fn __bool__(&self, py: Python<'_>) -> PyResult<bool> {
-        let val = self.to_python(py)?;
-        val.bind(py).is_truthy()
+        let reader = self
+            .reader
+            .read()
+            .map_err(|_| PyRuntimeError::new_err("Poisoned lock"))?;
+        let value_ref = ValueRef::new(&reader, self.offset);
+        let tag = value_ref.tag()?;
+
+        match tag {
+            ZooType::Array => Ok(value_ref.array_len()? > 0),
+            ZooType::Object => Ok(value_ref.object_len()? > 0),
+            ZooType::BigList => {
+                let (_, _, length, _) = value_ref.biglist_meta()?;
+                Ok(length > 0)
+            }
+            _ if tag.is_packed() => Ok(value_ref.packed_len()? > 0),
+            ZooType::Null => Ok(false),
+            ZooType::Bool => Ok(value_ref.as_bool()?),
+            _ => {
+                let val = self.to_python(py)?;
+                val.bind(py).is_truthy()
+            }
+        }
     }
 
     fn __int__(&self, py: Python<'_>) -> PyResult<PyObject> {
@@ -98,10 +118,6 @@ impl PyValueRef {
     fn __getattr__(&self, name: String, py: Python<'_>) -> PyResult<PyObject> {
         let val = self.to_python(py)?;
         val.getattr(py, name)
-    }
-
-    pub fn offset(&self) -> u64 {
-        self.offset
     }
 
     pub fn to_python(&self, py: Python<'_>) -> PyResult<PyObject> {
@@ -218,6 +234,28 @@ impl PyValueRef {
         bound.contains(key)
     }
 
+    pub fn get_value_ref(&self, key: String) -> PyResult<PyObject> {
+        let reader = self
+            .reader
+            .read()
+            .map_err(|_| PyRuntimeError::new_err("Poisoned lock"))?;
+        let value_ref = ValueRef::new(&reader, self.offset);
+        if value_ref.tag()? != ZooType::Object {
+            return Err(PyRuntimeError::new_err("Value is not an Object"));
+        }
+
+        match value_ref.object_get(&key)? {
+            Some(item_ref) => {
+                let py_ref = PyValueRef {
+                    reader: self.reader.clone(),
+                    offset: item_ref.offset(),
+                };
+                Python::with_gil(|py| Ok(py_ref.into_pyobject(py)?.into_any().unbind()))
+            }
+            None => Err(PyKeyError::new_err(key)),
+        }
+    }
+
     #[pyo3(signature = (key, default=None))]
     fn get(&self, key: String, default: Option<PyObject>, py: Python<'_>) -> PyResult<PyObject> {
         let reader = self
@@ -241,18 +279,23 @@ impl PyValueRef {
             .read()
             .map_err(|_| PyRuntimeError::new_err("Poisoned lock"))?;
         let value_ref = ValueRef::new(&reader, self.offset);
-        if value_ref.tag()? != ZooType::Object {
+        let tag = value_ref.tag()?;
+        if tag != ZooType::Object {
             return Err(PyRuntimeError::new_err("Value is not an Object"));
         }
 
-        let list = PyList::empty(py);
-        for (key, val_ref) in value_ref.object_iter()? {
-            let key_py = PyString::new(py, key).into_any();
-            let val_py = extract_value(py, self.reader.clone(), val_ref)?;
-            let tuple = (key_py, val_py).into_pyobject(py)?;
-            list.append(tuple)?;
+        let length = value_ref.object_len()? as u64;
+        Ok(PyValueRefIter {
+            reader: self.reader.clone(),
+            offset: self.offset,
+            index: 0,
+            length,
+            tag,
+            iter_type: IterType::Items,
         }
-        Ok(list.into_any().unbind())
+        .into_pyobject(py)?
+        .into_any()
+        .unbind())
     }
 
     fn values(&self, py: Python<'_>) -> PyResult<PyObject> {
@@ -261,15 +304,23 @@ impl PyValueRef {
             .read()
             .map_err(|_| PyRuntimeError::new_err("Poisoned lock"))?;
         let value_ref = ValueRef::new(&reader, self.offset);
-        if value_ref.tag()? != ZooType::Object {
+        let tag = value_ref.tag()?;
+        if tag != ZooType::Object {
             return Err(PyRuntimeError::new_err("Value is not an Object"));
         }
 
-        let list = PyList::empty(py);
-        for (_, val_ref) in value_ref.object_iter()? {
-            list.append(extract_value(py, self.reader.clone(), val_ref)?)?;
+        let length = value_ref.object_len()? as u64;
+        Ok(PyValueRefIter {
+            reader: self.reader.clone(),
+            offset: self.offset,
+            index: 0,
+            length,
+            tag,
+            iter_type: IterType::Values,
         }
-        Ok(list.into_any().unbind())
+        .into_pyobject(py)?
+        .into_any()
+        .unbind())
     }
 
     fn __len__(&self) -> PyResult<usize> {
@@ -358,20 +409,29 @@ impl PyValueRef {
         extract_value(py, self.reader.clone(), item_ref)
     }
 
-    fn keys(&self, _py: Python<'_>) -> PyResult<Vec<String>> {
+    fn keys(&self, py: Python<'_>) -> PyResult<PyObject> {
         let reader = self
             .reader
             .read()
             .map_err(|_| PyRuntimeError::new_err("Poisoned lock"))?;
         let value_ref = ValueRef::new(&reader, self.offset);
-        if value_ref.tag()? != ZooType::Object {
+        let tag = value_ref.tag()?;
+        if tag != ZooType::Object {
             return Err(PyRuntimeError::new_err("Value is not an Object"));
         }
-        Ok(value_ref
-            .object_keys()?
-            .into_iter()
-            .map(String::from)
-            .collect())
+
+        let length = value_ref.object_len()? as u64;
+        Ok(PyValueRefIter {
+            reader: self.reader.clone(),
+            offset: self.offset,
+            index: 0,
+            length,
+            tag,
+            iter_type: IterType::Keys,
+        }
+        .into_pyobject(py)?
+        .into_any()
+        .unbind())
     }
 
     fn __iter__(&self, py: Python<'_>) -> PyResult<PyObject> {
@@ -391,6 +451,7 @@ impl PyValueRef {
                     index: 0,
                     length,
                     tag,
+                    iter_type: IterType::Values,
                 }
                 .into_pyobject(py)?
                 .into_any()
@@ -404,6 +465,7 @@ impl PyValueRef {
                     index: 0,
                     length,
                     tag,
+                    iter_type: IterType::Values,
                 }
                 .into_pyobject(py)?
                 .into_any()
@@ -417,16 +479,23 @@ impl PyValueRef {
                     index: 0,
                     length,
                     tag,
+                    iter_type: IterType::Values,
                 }
                 .into_pyobject(py)?
                 .into_any()
                 .unbind())
             }
-            ZooType::Object => {
-                let keys = value_ref.object_keys()?;
-                let py_keys = PyList::new(py, keys)?;
-                Ok(py_keys.call_method0("__iter__")?.unbind())
+            ZooType::Object => Ok(PyValueRefIter {
+                reader: self.reader.clone(),
+                offset: self.offset,
+                index: 0,
+                length: value_ref.object_len()? as u64,
+                tag,
+                iter_type: IterType::Keys,
             }
+            .into_pyobject(py)?
+            .into_any()
+            .unbind()),
             _ => {
                 let val = self.to_python(py)?;
                 Ok(val.call_method0(py, "__iter__")?)

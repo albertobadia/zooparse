@@ -6,6 +6,7 @@ Using ZooParse with a context manager for automatic commit and cleanup.
 
 import zooparse
 
+
 path = "context.zoo"
 
 with zooparse.open(path) as zoo:

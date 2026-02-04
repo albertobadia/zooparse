@@ -9,6 +9,7 @@ from uuid import uuid4
 
 import zooparse
 
+
 DB_PATH = "documents.zoo"
 
 if os.path.exists(DB_PATH):

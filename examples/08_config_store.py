@@ -6,6 +6,7 @@ Practical example: using ZooParse as a configuration store.
 
 import zooparse
 
+
 CONFIG_PATH = "config.zoo"
 
 

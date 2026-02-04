@@ -2,6 +2,7 @@ import os
 
 import zooparse
 
+
 FILE = "diag.zoo"
 if os.path.exists(FILE):
     os.remove(FILE)

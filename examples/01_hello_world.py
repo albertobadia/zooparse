@@ -6,6 +6,7 @@ This is the simplest possible example of ZooParse.
 
 import zooparse
 
+
 path = "hello.zoo"
 
 with zooparse.open(path) as zoo:
