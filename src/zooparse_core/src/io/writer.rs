@@ -10,6 +10,8 @@ use crate::constants::{
 use crate::error::{Result, ZooError};
 use crate::types::{FileFooter, FileHeader, ZooType, ZooValue};
 
+const ZSTD_MIN_SIZE: usize = 1024;
+
 macro_rules! define_write_primitive {
     ($($name:ident, $ty:ty, $variant:ident, $padding:expr),* $(,)?) => {
         $(
@@ -289,6 +291,45 @@ impl ZooWriter {
         Ok(offset)
     }
 
+    pub fn write_compressed_string(&mut self, value: &str, level: i32) -> Result<u64> {
+        let bytes = value.as_bytes();
+        if bytes.len() < ZSTD_MIN_SIZE {
+            return self.write_string(value);
+        }
+
+        let compressed =
+            zstd::encode_all(bytes, level).map_err(|e| ZooError::Io(std::io::Error::other(e)))?;
+
+        self.write_padding();
+        let offset = self.current_offset();
+        self.buffer.push(ZooType::CompressedString as u8);
+        self.buffer.extend([0u8; 7]);
+        self.buffer.extend((bytes.len() as u64).to_le_bytes());
+        self.buffer.extend((compressed.len() as u64).to_le_bytes());
+        self.buffer.extend_from_slice(&compressed);
+
+        Ok(offset)
+    }
+
+    pub fn write_compressed_binary(&mut self, value: &[u8], level: i32) -> Result<u64> {
+        if value.len() < ZSTD_MIN_SIZE {
+            return self.write_binary(value);
+        }
+
+        let compressed =
+            zstd::encode_all(value, level).map_err(|e| ZooError::Io(std::io::Error::other(e)))?;
+
+        self.write_padding();
+        let offset = self.current_offset();
+        self.buffer.push(ZooType::CompressedBinary as u8);
+        self.buffer.extend([0u8; 7]);
+        self.buffer.extend((value.len() as u64).to_le_bytes());
+        self.buffer.extend((compressed.len() as u64).to_le_bytes());
+        self.buffer.extend_from_slice(&compressed);
+
+        Ok(offset)
+    }
+
     fn write_packed<F>(&mut self, tag: ZooType, count: usize, write_values: F) -> Result<u64>
     where
         F: FnOnce(&mut Vec<u8>),
@@ -354,6 +395,8 @@ impl ZooWriter {
                     ZooValue::PackedI64(v) => self.write_packed_i64(v),
                     ZooValue::PackedF32(v) => self.write_packed_f32(v),
                     ZooValue::PackedF64(v) => self.write_packed_f64(v),
+                    ZooValue::CompressedString(v, level) => self.write_compressed_string(v, *level),
+                    ZooValue::CompressedBinary(v, level) => self.write_compressed_binary(v, *level),
                 }
             }
         }

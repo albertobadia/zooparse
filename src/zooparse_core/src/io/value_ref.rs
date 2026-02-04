@@ -164,6 +164,61 @@ impl<'a> ValueRef<'a> {
         Ok(&bytes[start..end])
     }
 
+    pub fn decompress_string(&self) -> Result<String> {
+        let tag = self.tag()?;
+        if tag != ZooType::CompressedString {
+            return Err(ZooError::InvalidTag(tag as u8));
+        }
+
+        let uncompressed_len = self.read_u64_at(self.offset + 8)? as usize;
+        let compressed_len = self.read_u64_at(self.offset + 16)? as usize;
+
+        if uncompressed_len > MAX_ALLOCATION_SIZE {
+            return Err(ZooError::AllocationLimitExceeded(
+                uncompressed_len,
+                MAX_ALLOCATION_SIZE,
+            ));
+        }
+
+        let start = self.offset as usize + 24;
+        let end = start + compressed_len;
+        let bytes = self.reader.bytes();
+        if end > bytes.len() {
+            return Err(ZooError::OutOfBounds(end, bytes.len()));
+        }
+
+        let decompressed = zstd::decode_all(&bytes[start..end])
+            .map_err(|e| ZooError::Io(std::io::Error::other(e)))?;
+
+        String::from_utf8(decompressed).map_err(|_| ZooError::InvalidUtf8(self.offset))
+    }
+
+    pub fn decompress_binary(&self) -> Result<Vec<u8>> {
+        let tag = self.tag()?;
+        if tag != ZooType::CompressedBinary {
+            return Err(ZooError::InvalidTag(tag as u8));
+        }
+
+        let uncompressed_len = self.read_u64_at(self.offset + 8)? as usize;
+        let compressed_len = self.read_u64_at(self.offset + 16)? as usize;
+
+        if uncompressed_len > MAX_ALLOCATION_SIZE {
+            return Err(ZooError::AllocationLimitExceeded(
+                uncompressed_len,
+                MAX_ALLOCATION_SIZE,
+            ));
+        }
+
+        let start = self.offset as usize + 24;
+        let end = start + compressed_len;
+        let bytes = self.reader.bytes();
+        if end > bytes.len() {
+            return Err(ZooError::OutOfBounds(end, bytes.len()));
+        }
+
+        zstd::decode_all(&bytes[start..end]).map_err(|e| ZooError::Io(std::io::Error::other(e)))
+    }
+
     pub fn array_len(&self) -> Result<usize> {
         let tag = self.tag()?;
         if tag != ZooType::Array {
@@ -373,6 +428,19 @@ impl<'a> ValueRef<'a> {
             ZooType::F64 => Ok(ZooValue::F64(self.as_f64()?)),
             ZooType::String => Ok(ZooValue::String(self.as_str()?.to_string())),
             ZooType::Binary => Ok(ZooValue::Binary(self.as_binary()?.to_vec())),
+            ZooType::CompressedString => Ok(ZooValue::String(self.decompress_string()?)),
+            ZooType::CompressedBinary => Ok(ZooValue::Binary(self.decompress_binary()?)),
+            ZooType::BigList => Err(ZooError::Io(std::io::Error::other(
+                "BigList cannot be materialized to ZooValue - use lazy access",
+            ))),
+            ZooType::CompressedArray | ZooType::CompressedObject => {
+                // For now, we don't handle recursive decompression to ZooValue for containers
+                // easily here without more logic, but we can at least avoid the error.
+                // However, the caller expects a ZooValue.
+                // Since ZooValue doesn't have variants for these yet, we might need to add them
+                // or just decompress them.
+                Err(ZooError::InvalidTag(tag as u8))
+            }
             ZooType::Array => {
                 let len = self.array_len()?;
                 let alloc_size = len * std::mem::size_of::<ZooValue>();

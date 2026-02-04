@@ -5,36 +5,6 @@ use pyo3::types::{PyBool, PyBytes, PyDict, PyList, PySlice, PyString};
 use std::path::PathBuf;
 use std::sync::{Arc, RwLock};
 
-macro_rules! handle_packed_extract {
-    ($py:expr, $value_ref:expr, $tag:expr, $($variant:ident => $method:ident),* $(,)?) => {
-        match $tag {
-            $(ZooType::$variant => Ok(PyList::new(
-                $py,
-                $value_ref.to_value()?.$method().unwrap(),
-            )?
-            .into_any()
-            .unbind()),)*
-            _ => unreachable!(),
-        }
-    }
-}
-
-fn extract_packed(py: Python<'_>, value_ref: ValueRef<'_>, tag: ZooType) -> PyResult<PyObject> {
-    handle_packed_extract!(
-        py, value_ref, tag,
-        PackedU8 => into_packed_u8,
-        PackedU16 => into_packed_u16,
-        PackedU32 => into_packed_u32,
-        PackedU64 => into_packed_u64,
-        PackedI8 => into_packed_i8,
-        PackedI16 => into_packed_i16,
-        PackedI32 => into_packed_i32,
-        PackedI64 => into_packed_i64,
-        PackedF32 => into_packed_f32,
-        PackedF64 => into_packed_f64,
-    )
-}
-
 macro_rules! py_writer_impl {
     ({ $($manual:item)* } ; { $($method:ident, $ty:ty),* $(,)? }) => {
         #[pymethods]
@@ -148,8 +118,84 @@ pub struct PyValueRef {
 
 #[pymethods]
 impl PyValueRef {
-    fn __repr__(&self) -> PyResult<String> {
-        Ok(format!("<ZooValueRef at offset {}>", self.offset))
+    fn __repr__(&self, py: Python<'_>) -> PyResult<String> {
+        let reader = self
+            .reader
+            .read()
+            .map_err(|_| PyRuntimeError::new_err("Poisoned lock"))?;
+        let value_ref = ValueRef::new(&reader, self.offset);
+        let tag = value_ref.tag()?;
+
+        match tag {
+            ZooType::Array => Ok(format!("<ZooArray len={}>", value_ref.array_len()?)),
+            ZooType::Object => Ok(format!("<ZooObject len={}>", value_ref.object_len()?)),
+            ZooType::BigList => {
+                let (_, _, length, _) = value_ref.biglist_meta()?;
+                Ok(format!("<ZooBigList len={}>", length))
+            }
+            _ if tag.is_packed() => Ok(format!(
+                "<ZooPacked{:?} len={}>",
+                tag,
+                value_ref.packed_len()?
+            )),
+            _ => {
+                let val = self.to_python(py)?;
+                Ok(format!("<ZooRef {}>", val.bind(py).repr()?))
+            }
+        }
+    }
+
+    fn __str__(&self, py: Python<'_>) -> PyResult<String> {
+        let reader = self
+            .reader
+            .read()
+            .map_err(|_| PyRuntimeError::new_err("Poisoned lock"))?;
+        let value_ref = ValueRef::new(&reader, self.offset);
+        let tag = value_ref.tag()?;
+
+        match tag {
+            ZooType::Array => Ok(format!("Array(len={})", value_ref.array_len()?)),
+            ZooType::Object => Ok(format!("Object(len={})", value_ref.object_len()?)),
+            ZooType::BigList => {
+                let (_, _, length, _) = value_ref.biglist_meta()?;
+                Ok(format!("BigList(len={})", length))
+            }
+            _ if tag.is_packed() => Ok(format!("{:?}(len={})", tag, value_ref.packed_len()?)),
+            _ => {
+                let val = self.to_python(py)?;
+                Ok(val.bind(py).str()?.to_string())
+            }
+        }
+    }
+
+    #[getter]
+    fn __ref__(&self) -> u64 {
+        self.offset
+    }
+
+    fn __bool__(&self, py: Python<'_>) -> PyResult<bool> {
+        let val = self.to_python(py)?;
+        val.bind(py).is_truthy()
+    }
+
+    fn __int__(&self, py: Python<'_>) -> PyResult<PyObject> {
+        let val = self.to_python(py)?;
+        val.call_method0(py, "__int__")
+    }
+
+    fn __float__(&self, py: Python<'_>) -> PyResult<PyObject> {
+        let val = self.to_python(py)?;
+        val.call_method0(py, "__float__")
+    }
+
+    fn __bytes__(&self, py: Python<'_>) -> PyResult<PyObject> {
+        let val = self.to_python(py)?;
+        val.call_method0(py, "__bytes__")
+    }
+
+    fn __getattr__(&self, name: String, py: Python<'_>) -> PyResult<PyObject> {
+        let val = self.to_python(py)?;
+        val.getattr(py, name)
     }
 
     fn offset(&self) -> u64 {
@@ -164,11 +210,6 @@ impl PyValueRef {
         let value_ref = ValueRef::new(&reader, self.offset);
         let zoo_value = value_ref.to_value()?;
         zoo_value_to_python(py, &zoo_value)
-    }
-
-    #[getter]
-    fn native(&self, py: Python<'_>) -> PyResult<PyObject> {
-        self.to_python(py)
     }
 
     fn __getitem__(&self, key: &Bound<'_, PyAny>, py: Python<'_>) -> PyResult<PyObject> {
@@ -507,7 +548,10 @@ impl PyValueRef {
                 let py_keys = PyList::new(py, keys)?;
                 Ok(py_keys.call_method0("__iter__")?.unbind())
             }
-            _ => Err(PyRuntimeError::new_err("Value is not iterable")),
+            _ => {
+                let val = self.to_python(py)?;
+                Ok(val.call_method0(py, "__iter__")?)
+            }
         }
     }
 
@@ -572,42 +616,20 @@ fn extract_value(
     value_ref: ValueRef<'_>,
 ) -> PyResult<PyObject> {
     let tag = value_ref.tag()?;
-    match tag {
-        ZooType::Array | ZooType::Object | ZooType::BigList => {
-            let py_ref = PyValueRef {
-                reader: reader_handle,
-                offset: value_ref.offset(),
-            };
-            Ok(py_ref.into_pyobject(py)?.into_any().unbind())
-        }
-        ZooType::Null => Ok(py.None().into_pyobject(py)?.unbind()),
-        ZooType::Bool => Ok(PyBool::new(py, value_ref.as_bool()?)
-            .as_any()
-            .clone()
-            .unbind()),
-        ZooType::U8 => Ok(value_ref.as_u8()?.into_pyobject(py)?.into_any().unbind()),
-        ZooType::U16 => Ok(value_ref.as_u16()?.into_pyobject(py)?.into_any().unbind()),
-        ZooType::U32 => Ok(value_ref.as_u32()?.into_pyobject(py)?.into_any().unbind()),
-        ZooType::U64 => Ok(value_ref.as_u64()?.into_pyobject(py)?.into_any().unbind()),
-        ZooType::I8 => Ok(value_ref.as_i8()?.into_pyobject(py)?.into_any().unbind()),
-        ZooType::I16 => Ok(value_ref.as_i16()?.into_pyobject(py)?.into_any().unbind()),
-        ZooType::I32 => Ok(value_ref.as_i32()?.into_pyobject(py)?.into_any().unbind()),
-        ZooType::I64 => Ok(value_ref.as_i64()?.into_pyobject(py)?.into_any().unbind()),
-        ZooType::F32 => Ok(value_ref.as_f32()?.into_pyobject(py)?.into_any().unbind()),
-        ZooType::F64 => Ok(value_ref.as_f64()?.into_pyobject(py)?.into_any().unbind()),
-        ZooType::String => Ok(PyString::new(py, value_ref.as_str()?).into_any().unbind()),
-        ZooType::Binary => Ok(PyBytes::new(py, value_ref.as_binary()?).into_any().unbind()),
-        ZooType::PackedU8
-        | ZooType::PackedU16
-        | ZooType::PackedU32
-        | ZooType::PackedU64
-        | ZooType::PackedI8
-        | ZooType::PackedI16
-        | ZooType::PackedI32
-        | ZooType::PackedI64
-        | ZooType::PackedF32
-        | ZooType::PackedF64 => extract_packed(py, value_ref, tag),
+    if tag.is_primitive() || tag == ZooType::String || tag == ZooType::Binary || tag.is_compressed()
+    {
+        let py_ref = PyValueRef {
+            reader: reader_handle,
+            offset: value_ref.offset(),
+        };
+        return py_ref.to_python(py);
     }
+
+    let py_ref = PyValueRef {
+        reader: reader_handle,
+        offset: value_ref.offset(),
+    };
+    Ok(py_ref.into_pyobject(py)?.into_any().unbind())
 }
 
 #[pyclass]
@@ -670,12 +692,24 @@ py_writer_impl!({
         Ok(tx_id)
     }
 
-    fn write_array_offsets(&mut self, offsets: Vec<u64>) -> PyResult<u64> {
+    fn write_array(&mut self, offsets: Vec<u64>) -> PyResult<u64> {
         let writer = self
             .inner
             .as_mut()
             .ok_or_else(|| PyRuntimeError::new_err("Writer already closed"))?;
         Ok(writer.write_array(&offsets)?)
+    }
+
+    fn write_array_offsets(&mut self, offsets: Vec<u64>) -> PyResult<u64> {
+        self.write_array(offsets)
+    }
+
+    fn write_object(&mut self, entries: Vec<(u64, u64)>) -> PyResult<u64> {
+        let writer = self
+            .inner
+            .as_mut()
+            .ok_or_else(|| PyRuntimeError::new_err("Writer already closed"))?;
+        Ok(writer.write_object(&entries)?)
     }
 
     fn write_biglist(
@@ -690,6 +724,24 @@ py_writer_impl!({
             .as_mut()
             .ok_or_else(|| PyRuntimeError::new_err("Writer already closed"))?;
         Ok(writer.write_biglist(page_size, height, length, tree_root_offset)?)
+    }
+
+    #[pyo3(signature = (value, level=3))]
+    fn write_compressed_string(&mut self, value: &str, level: i32) -> PyResult<u64> {
+        let writer = self
+            .inner
+            .as_mut()
+            .ok_or_else(|| PyRuntimeError::new_err("Writer already closed"))?;
+        Ok(writer.write_compressed_string(value, level)?)
+    }
+
+    #[pyo3(signature = (value, level=3))]
+    fn write_compressed_binary(&mut self, value: &[u8], level: i32) -> PyResult<u64> {
+        let writer = self
+            .inner
+            .as_mut()
+            .ok_or_else(|| PyRuntimeError::new_err("Writer already closed"))?;
+        Ok(writer.write_compressed_binary(value, level)?)
     }
 
     fn __enter__(slf: PyRef<'_, Self>) -> PyRef<'_, Self> {
@@ -758,6 +810,8 @@ fn zoo_value_to_python(py: Python<'_>, value: &ZooValue) -> PyResult<PyObject> {
         ZooValue::PackedI64(v) => Ok(PyList::new(py, v.iter())?.into_any().unbind()),
         ZooValue::PackedF32(v) => Ok(PyList::new(py, v.iter())?.into_any().unbind()),
         ZooValue::PackedF64(v) => Ok(PyList::new(py, v.iter())?.into_any().unbind()),
+        ZooValue::CompressedString(v, _) => Ok(PyString::new(py, v).into_any().unbind()),
+        ZooValue::CompressedBinary(v, _) => Ok(PyBytes::new(py, v).into_any().unbind()),
     }
 }
 
@@ -767,6 +821,10 @@ fn python_to_value(py: Python<'_>, obj: &PyObject) -> PyResult<ZooValue> {
     }
 
     let bound = obj.bind(py);
+
+    if let Ok(v) = bound.downcast::<PyValueRef>() {
+        return python_to_value(py, &v.borrow().to_python(py)?);
+    }
 
     if let Ok(v) = bound.downcast::<PyBool>() {
         return Ok(ZooValue::Bool(v.is_true()));
@@ -831,6 +889,35 @@ fn python_to_value(py: Python<'_>, obj: &PyObject) -> PyResult<ZooValue> {
         PyPackedF64 => PackedF64,
     );
 
+    // Custom check for CompressedValue
+    let class_name = bound.get_type().name()?;
+    if class_name == "CompressedValue" {
+        let value: PyObject = bound.getattr("value")?.unbind();
+        let level: i32 = bound.getattr("level")?.extract()?;
+        let min_size: usize = bound.getattr("min_size")?.extract()?;
+
+        let inner_bound = value.bind(py);
+        if let Ok(s) = inner_bound.downcast::<PyString>() {
+            let s_str = s.to_str()?;
+            if s_str.len() >= min_size {
+                return Ok(ZooValue::CompressedString(s_str.to_string(), level));
+            } else {
+                return Ok(ZooValue::String(s_str.to_string()));
+            }
+        } else if let Ok(b) = inner_bound.downcast::<PyBytes>() {
+            let b_bytes = b.as_bytes();
+            if b_bytes.len() >= min_size {
+                return Ok(ZooValue::CompressedBinary(b_bytes.to_vec(), level));
+            } else {
+                return Ok(ZooValue::Binary(b_bytes.to_vec()));
+            }
+        } else {
+            // If it's not a string or bytes, we just recurse on the value
+            // (containers handle compression recursively in their elements)
+            return python_to_value(py, &value);
+        }
+    }
+
     Err(PyValueError::new_err(format!(
         "Cannot convert Python object to ZooValue: {:?}",
         bound.get_type().name()
@@ -864,6 +951,20 @@ impl PyBigList {
             .ok_or_else(|| PyRuntimeError::new_err("Writer closed"))?;
 
         let offset = inner_writer.write_value(&zoo_value)?;
+
+        Ok(builder.append(inner_writer, offset)?)
+    }
+
+    fn append_offset(&mut self, writer: &mut PyZooWriter, offset: u64) -> PyResult<()> {
+        let builder = self
+            .inner
+            .as_mut()
+            .ok_or_else(|| PyRuntimeError::new_err("BigList already finished"))?;
+
+        let inner_writer = writer
+            .inner
+            .as_mut()
+            .ok_or_else(|| PyRuntimeError::new_err("Writer closed"))?;
 
         Ok(builder.append(inner_writer, offset)?)
     }

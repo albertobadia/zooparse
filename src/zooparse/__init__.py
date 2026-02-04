@@ -45,6 +45,22 @@ from zooparse.zooparse_rust_core import (
 )
 
 
+class CompressedValue:
+    """Wrapper for values that should be compressed when written."""
+
+    def __init__(self, value: Any, level: int = 3, min_size: int = 1024):
+        self.value = value
+        self.level = level
+        self.min_size = min_size
+
+    def __repr__(self) -> str:
+        return (
+            f"CompressedValue({self.value!r}, "
+            f"level={self.level}, "
+            f"min_size={self.min_size})"
+        )
+
+
 class ZooBigList:
     """Handling massive datasets with native Rust backend."""
 
@@ -53,7 +69,8 @@ class ZooBigList:
         self._native = NativeZooBigList(page_size)
 
     def append(self, item: Any) -> None:
-        self._native.append(self.zoo._ensure_writer(), item)
+        writer = self.zoo._ensure_writer()
+        self._native.append(writer, item)
 
     def commit(self) -> int:
         root_offset = self._native.finish(self.zoo._ensure_writer())
@@ -155,6 +172,24 @@ class ZooParse:
                 return path.stat().st_size
         return 0
 
+    def compress(
+        self,
+        value: Any,
+        level: int = 3,
+        min_size: int = 1024,
+    ) -> Any:
+        """Mark a value for compression when written.
+
+        Args:
+            value: The value to compress (str, bytes, list, dict)
+            level: Compression level (1-22, default 3)
+            min_size: Minimum size in bytes to trigger compression (default 1024)
+
+        Returns:
+            A CompressedValue wrapper that will be compressed on write
+        """
+        return CompressedValue(value, level, min_size)
+
     def close(self) -> None:
         self._reader = None
         self._writer = None
@@ -180,6 +215,7 @@ __all__ = [
     "ZooBigList",
     "ZooReader",
     "ZooWriter",
+    "CompressedValue",
     "PackedU8",
     "PackedU16",
     "PackedU32",

@@ -69,4 +69,24 @@ define_zoo_types!(
     PackedF32  = 0x18, false, true,  Some(4), None;
     PackedF64  = 0x19, false, true,  Some(8), None;
     BigList    = 0x1A, false, false, None,    None;
+    CompressedString = 0x8C, false, false, None, None;
+    CompressedBinary = 0x8D, false, false, None, None;
+    CompressedArray  = 0x8E, false, false, None, None;
+    CompressedObject = 0x8F, false, false, None, None;
 );
+
+impl ZooType {
+    pub fn is_compressed(self) -> bool {
+        (self as u8) & 0x80 != 0
+    }
+
+    pub fn uncompressed_type(self) -> Option<Self> {
+        match self {
+            Self::CompressedString => Some(Self::String),
+            Self::CompressedBinary => Some(Self::Binary),
+            Self::CompressedArray => Some(Self::Array),
+            Self::CompressedObject => Some(Self::Object),
+            _ => None,
+        }
+    }
+}

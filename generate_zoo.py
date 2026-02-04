@@ -57,7 +57,7 @@ def generate_user(index):
 
 
 def generate_zoo_file():
-    target_gb = 0.1
+    target_gb = 10
     target_bytes = int(target_gb * 1024 * 1024 * 1024)
     print(f"Starting generation of {OUTPUT_FILE} (Target: {target_gb} GB)")
 

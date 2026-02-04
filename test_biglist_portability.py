@@ -19,6 +19,7 @@ def test_portability():
     with ZooParse(FILE) as zoo:
         # zoo.root debería devolver automáticamente un ZooBigList configurado
         bl = zoo.root
+        print(f"Objeto raíz: {bl}")
 
         print(f"Tipo de objeto raíz: {type(bl).__name__}")
         meta = bl.biglist_meta()

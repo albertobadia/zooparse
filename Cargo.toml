@@ -14,6 +14,7 @@ xxhash-rust = { version = "0.8", features = ["xxh64"] }
 memmap2 = "0.9"
 thiserror = "2.0"
 uuid = { version = "1.19", features = ["v4", "fast-rng"] }
+zstd = "0.13.3"
 
 [profile.release]
 codegen-units = 1
