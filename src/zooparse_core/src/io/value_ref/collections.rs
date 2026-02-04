@@ -1,0 +1,112 @@
+use super::ValueRef;
+use crate::constants::MAX_ALLOCATION_SIZE;
+use crate::error::{Result, ZooError};
+use crate::types::ZooType;
+
+impl<'a> ValueRef<'a> {
+    pub fn array_len(&self) -> Result<usize> {
+        let tag = self.tag()?;
+        if tag != ZooType::Array {
+            return Err(ZooError::InvalidTag(tag as u8));
+        }
+        Ok(self.read_u64_at(self.offset + 8)? as usize)
+    }
+
+    pub fn array_get(&self, index: usize) -> Result<ValueRef<'a>> {
+        let len = self.array_len()?;
+        if index >= len {
+            return Err(ZooError::OutOfBounds(index, len));
+        }
+        let off = self.offset + 16 + (index as u64 * 8);
+        let item_off = self.read_u64_at(off)?;
+        Ok(ValueRef::new(self.reader, item_off))
+    }
+
+    pub fn object_len(&self) -> Result<usize> {
+        let tag = self.tag()?;
+        if tag != ZooType::Object {
+            return Err(ZooError::InvalidTag(tag as u8));
+        }
+        Ok(self.read_u64_at(self.offset + 8)? as usize)
+    }
+
+    pub fn object_get(&self, key: &str) -> Result<Option<ValueRef<'a>>> {
+        let len = self.object_len()?;
+        if len == 0 {
+            return Ok(None);
+        }
+
+        let entries_start = self.offset + 16;
+        let mut left = 0;
+        let mut right = len;
+
+        while left < right {
+            let mid = left + (right - left) / 2;
+            let entry_off = entries_start + (mid as u64 * 16);
+            let key_off = self.read_u64_at(entry_off)?;
+            let key_ref = ValueRef::new(self.reader, key_off);
+            let stored_key = key_ref.as_str()?;
+
+            match stored_key.cmp(key) {
+                std::cmp::Ordering::Equal => {
+                    let val_off = self.read_u64_at(entry_off + 8)?;
+                    return Ok(Some(ValueRef::new(self.reader, val_off)));
+                }
+                std::cmp::Ordering::Less => left = mid + 1,
+                std::cmp::Ordering::Greater => right = mid,
+            }
+        }
+        Ok(None)
+    }
+
+    pub fn object_get_entry_at(&self, index: usize) -> Result<(&'a str, ValueRef<'a>)> {
+        let len = self.object_len()?;
+        if index >= len {
+            return Err(ZooError::OutOfBounds(index, len));
+        }
+
+        let entries_start = self.offset + 16;
+        let entry_off = entries_start + (index as u64 * 16);
+        let key_off = self.read_u64_at(entry_off)?;
+        let key_ref = ValueRef::new(self.reader, key_off);
+        let key = key_ref.as_str()?;
+
+        let val_off = self.read_u64_at(entry_off + 8)?;
+        let val_ref = ValueRef::new(self.reader, val_off);
+
+        Ok((key, val_ref))
+    }
+
+    pub fn object_keys(&self) -> Result<Vec<&'a str>> {
+        let len = self.object_len()?;
+        let alloc_size = len * std::mem::size_of::<&str>();
+        if alloc_size > MAX_ALLOCATION_SIZE {
+            return Err(ZooError::AllocationLimitExceeded(
+                alloc_size,
+                MAX_ALLOCATION_SIZE,
+            ));
+        }
+        let mut keys = Vec::with_capacity(len);
+        let start = self.offset + 16;
+        for i in 0..len {
+            let key_off = self.read_u64_at(start + (i as u64 * 16))?;
+            keys.push(ValueRef::new(self.reader, key_off).as_str()?);
+        }
+        Ok(keys)
+    }
+
+    pub fn object_iter(&self) -> Result<Vec<(&'a str, ValueRef<'a>)>> {
+        let len = self.object_len()?;
+        let mut entries = Vec::with_capacity(len);
+        let start = self.offset + 16;
+        for i in 0..len {
+            let entry_off = start + (i as u64 * 16);
+            let k_off = self.read_u64_at(entry_off)?;
+            let v_off = self.read_u64_at(entry_off + 8)?;
+            let key = ValueRef::new(self.reader, k_off).as_str()?;
+            let val = ValueRef::new(self.reader, v_off);
+            entries.push((key, val));
+        }
+        Ok(entries)
+    }
+}

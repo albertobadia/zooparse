@@ -7,10 +7,8 @@ import zooparse
 
 OUTPUT_FILE = "compressed_zoo.zoo"
 CHUNK_SIZE = 5000
-TARGET_GB = 10  # Targeted raw size
+TARGET_GB = 10
 FLUSH_INTERVAL_MB = 250
-
-# Highly repetitive text templates for better compression
 BIO_TEMPLATES = [
     "User {name} joined the platform on {date}. "
     "Interested in {hobby1}, {hobby2}, and {hobby3}. " * 10,
@@ -57,19 +55,13 @@ def generate_user(index, zoo):
 
     tags = [f"tag_{i}" for i in range(5)]
 
-    # We use zoo.compress on fields > 1024 bytes (default min_size)
-    # bio_text is around 500-800 bytes depending on template, let's force compression
-    # by lowering min_size or just making it longer.
-
     return {
         "id": user_id,
         "is_active": is_active,
         "profile": {
             "name": name,
-            "bio": zoo.compress(
-                bio_text, min_size=100
-            ),  # Explicitly compress even smaller text
-            "avatar": zoo.compress(avatar_bytes),  # Large binary
+            "bio": zoo.compress(bio_text, min_size=100),
+            "avatar": zoo.compress(avatar_bytes),
         },
         "system": {
             "logs": zoo.compress(log_blob, min_size=200),
@@ -128,13 +120,7 @@ def generate_zoo_file():
             big_list.commit()
 
             final_size = zoo.current_size / 1024 / 1024
-            # Approximate raw size: each user has ~3KB bio + 2KB avatar
-            # + logs + metadata
-            # Estimated raw size per user: ~6KB
-            # 50,000 * 6KB = 300MB
-
-            print(f"Done! Final compressed file size: {final_size:.2f} MB")
-            print(f"Total Users: {user_count}")
+            print(f"Done! Final size: {final_size:.2f} MB (Users: {user_count})")
 
         except KeyboardInterrupt:
             print("\nInterrupted.")

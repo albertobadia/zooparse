@@ -1,0 +1,163 @@
+use crate::constants::MAX_NESTING_DEPTH;
+use crate::error::{Result, ZooError};
+use crate::io::reader::ZooReader;
+use crate::types::{ZooType, ZooValue};
+
+pub(crate) mod biglist;
+pub(crate) mod collections;
+pub(crate) mod packed;
+pub(crate) mod primitives;
+
+#[derive(Clone, Copy)]
+pub struct ValueRef<'a> {
+    pub(crate) reader: &'a ZooReader,
+    pub(crate) offset: u64,
+}
+
+impl<'a> ValueRef<'a> {
+    pub fn new(reader: &'a ZooReader, offset: u64) -> Self {
+        Self { reader, offset }
+    }
+
+    pub fn offset(&self) -> u64 {
+        self.offset
+    }
+
+    pub fn tag(&self) -> Result<ZooType> {
+        let bytes = self.reader.bytes();
+        let off = self.offset as usize;
+        if off >= bytes.len() {
+            return Err(ZooError::OffsetOutOfBounds(self.offset, bytes.len() as u64));
+        }
+        ZooType::from_u8(bytes[off]).ok_or(ZooError::InvalidTag(bytes[off]))
+    }
+
+    pub(crate) fn read_u64_at(&self, offset: u64) -> Result<u64> {
+        let bytes = self.reader.bytes();
+        let off = offset as usize;
+        if off + 8 > bytes.len() {
+            return Err(ZooError::OffsetOutOfBounds(offset, bytes.len() as u64));
+        }
+        Ok(u64::from_le_bytes(bytes[off..off + 8].try_into().unwrap()))
+    }
+
+    pub fn to_value(&self) -> Result<ZooValue> {
+        self.convert_with_depth(0)
+    }
+
+    pub(crate) fn convert_with_depth(&self, depth: u8) -> Result<ZooValue> {
+        if depth == MAX_NESTING_DEPTH {
+            return Err(ZooError::MaxNestingExceeded(depth));
+        }
+
+        let tag = self.tag()?;
+        match tag {
+            ZooType::Null => Ok(ZooValue::Null),
+            ZooType::Bool => Ok(ZooValue::Bool(self.as_bool()?)),
+            ZooType::U8 => Ok(ZooValue::U8(self.as_u8()?)),
+            ZooType::U16 => Ok(ZooValue::U16(self.as_u16()?)),
+            ZooType::U32 => Ok(ZooValue::U32(self.as_u32()?)),
+            ZooType::U64 => Ok(ZooValue::U64(self.as_u64()?)),
+            ZooType::I8 => Ok(ZooValue::I8(self.as_i8()?)),
+            ZooType::I16 => Ok(ZooValue::I16(self.as_i16()?)),
+            ZooType::I32 => Ok(ZooValue::I32(self.as_i32()?)),
+            ZooType::I64 => Ok(ZooValue::I64(self.as_i64()?)),
+            ZooType::F32 => Ok(ZooValue::F32(self.as_f32()?)),
+            ZooType::F64 => Ok(ZooValue::F64(self.as_f64()?)),
+            ZooType::String => Ok(ZooValue::String(self.as_str()?.to_string())),
+            ZooType::Binary => Ok(ZooValue::Binary(self.as_binary()?.to_vec())),
+            ZooType::CompressedString => Ok(ZooValue::String(self.decompress_string()?)),
+            ZooType::CompressedBinary => Ok(ZooValue::Binary(self.decompress_binary()?)),
+            ZooType::BigList => Err(ZooError::Io(std::io::Error::other(
+                "BigList cannot be materialized to ZooValue - use lazy access",
+            ))),
+            ZooType::CompressedArray | ZooType::CompressedObject => {
+                Err(ZooError::InvalidTag(tag as u8))
+            }
+            ZooType::Array => {
+                let len = self.array_len()?;
+                let alloc_size = len * std::mem::size_of::<ZooValue>();
+                if alloc_size > crate::constants::MAX_ALLOCATION_SIZE {
+                    return Err(ZooError::AllocationLimitExceeded(
+                        alloc_size,
+                        crate::constants::MAX_ALLOCATION_SIZE,
+                    ));
+                }
+                let mut items = Vec::with_capacity(len);
+                for i in 0..len {
+                    items.push(self.array_get(i)?.convert_with_depth(depth + 1)?);
+                }
+                Ok(ZooValue::Array(items))
+            }
+            ZooType::Object => {
+                let len = self.object_len()?;
+                let alloc_size = len * std::mem::size_of::<(String, ZooValue)>();
+                if alloc_size > crate::constants::MAX_ALLOCATION_SIZE {
+                    return Err(ZooError::AllocationLimitExceeded(
+                        alloc_size,
+                        crate::constants::MAX_ALLOCATION_SIZE,
+                    ));
+                }
+                let mut entries = Vec::with_capacity(len);
+                for i in 0..len {
+                    let (key, val_ref) = self.object_get_entry_at(i)?;
+                    let val = val_ref.convert_with_depth(depth + 1)?;
+                    entries.push((key.to_string(), val));
+                }
+                Ok(ZooValue::Object(entries))
+            }
+            _ if tag.is_packed() => match tag {
+                ZooType::PackedU8 => {
+                    let count = self.packed_len()?;
+                    if count > crate::constants::MAX_ALLOCATION_SIZE {
+                        return Err(ZooError::AllocationLimitExceeded(
+                            count,
+                            crate::constants::MAX_ALLOCATION_SIZE,
+                        ));
+                    }
+                    let start = self.offset as usize + 16;
+                    let bytes = self.reader.bytes();
+                    if start + count > bytes.len() {
+                        return Err(ZooError::OutOfBounds(start + count, bytes.len()));
+                    }
+                    Ok(ZooValue::PackedU8(bytes[start..start + count].to_vec()))
+                }
+                ZooType::PackedI8 => {
+                    let count = self.packed_len()?;
+                    if count > crate::constants::MAX_ALLOCATION_SIZE {
+                        return Err(ZooError::AllocationLimitExceeded(
+                            count,
+                            crate::constants::MAX_ALLOCATION_SIZE,
+                        ));
+                    }
+                    let start = self.offset as usize + 16;
+                    let bytes = self.reader.bytes();
+                    if start + count > bytes.len() {
+                        return Err(ZooError::OutOfBounds(start + count, bytes.len()));
+                    }
+                    Ok(ZooValue::PackedI8(
+                        bytes[start..start + count]
+                            .iter()
+                            .map(|&b| b as i8)
+                            .collect(),
+                    ))
+                }
+                _ => {
+                    macro_rules! handle_packed {
+                        ($($variant:ident, $size:expr),*) => {
+                            match tag {
+                                $(ZooType::$variant => self.read_packed($size).map(ZooValue::$variant),)*
+                                _ => unreachable!(),
+                            }
+                        }
+                    }
+                    handle_packed!(
+                        PackedU16, 2, PackedI16, 2, PackedU32, 4, PackedI32, 4, PackedU64, 8,
+                        PackedI64, 8, PackedF32, 4, PackedF64, 8
+                    )
+                }
+            },
+            _ => Err(ZooError::InvalidTag(tag as u8)),
+        }
+    }
+}

@@ -1,0 +1,520 @@
+use crate::python::conversion::{extract_value, zoo_value_to_python};
+use crate::{ValueRef, ZooError, ZooReader, ZooType};
+use pyo3::exceptions::{PyIndexError, PyKeyError, PyRuntimeError};
+use pyo3::prelude::*;
+use pyo3::types::{PyAny, PyDict, PyList, PySlice, PyString};
+use std::sync::{Arc, RwLock};
+
+pub(crate) mod types;
+
+pub use self::types::{
+    PyPackedF32, PyPackedF64, PyPackedI8, PyPackedI16, PyPackedI32, PyPackedI64, PyPackedU8,
+    PyPackedU16, PyPackedU32, PyPackedU64, PySmallArray, PyValueRefIter,
+};
+
+#[pyclass]
+pub struct PyValueRef {
+    pub(crate) reader: Arc<RwLock<ZooReader>>,
+    pub(crate) offset: u64,
+}
+
+#[pymethods]
+impl PyValueRef {
+    fn __repr__(&self, py: Python<'_>) -> PyResult<String> {
+        let reader = self
+            .reader
+            .read()
+            .map_err(|_| PyRuntimeError::new_err("Poisoned lock"))?;
+        let value_ref = ValueRef::new(&reader, self.offset);
+        let tag = value_ref.tag()?;
+
+        match tag {
+            ZooType::Array => Ok(format!("<ZooArray len={}>", value_ref.array_len()?)),
+            ZooType::Object => Ok(format!("<ZooObject len={}>", value_ref.object_len()?)),
+            ZooType::BigList => {
+                let (_, _, length, _) = value_ref.biglist_meta()?;
+                Ok(format!("<ZooBigList len={}>", length))
+            }
+            _ if tag.is_packed() => Ok(format!(
+                "<ZooPacked{:?} len={}>",
+                tag,
+                value_ref.packed_len()?
+            )),
+            _ => {
+                let val = self.to_python(py)?;
+                Ok(format!("<ZooRef {}>", val.bind(py).repr()?))
+            }
+        }
+    }
+
+    fn __str__(&self, py: Python<'_>) -> PyResult<String> {
+        let reader = self
+            .reader
+            .read()
+            .map_err(|_| PyRuntimeError::new_err("Poisoned lock"))?;
+        let value_ref = ValueRef::new(&reader, self.offset);
+        let tag = value_ref.tag()?;
+
+        match tag {
+            ZooType::Array => Ok(format!("Array(len={})", value_ref.array_len()?)),
+            ZooType::Object => Ok(format!("Object(len={})", value_ref.object_len()?)),
+            ZooType::BigList => {
+                let (_, _, length, _) = value_ref.biglist_meta()?;
+                Ok(format!("BigList(len={})", length))
+            }
+            _ if tag.is_packed() => Ok(format!("{:?}(len={})", tag, value_ref.packed_len()?)),
+            _ => {
+                let val = self.to_python(py)?;
+                Ok(val.bind(py).str()?.to_string())
+            }
+        }
+    }
+
+    #[getter]
+    fn __ref__(&self) -> u64 {
+        self.offset
+    }
+
+    fn __bool__(&self, py: Python<'_>) -> PyResult<bool> {
+        let val = self.to_python(py)?;
+        val.bind(py).is_truthy()
+    }
+
+    fn __int__(&self, py: Python<'_>) -> PyResult<PyObject> {
+        let val = self.to_python(py)?;
+        val.call_method0(py, "__int__")
+    }
+
+    fn __float__(&self, py: Python<'_>) -> PyResult<PyObject> {
+        let val = self.to_python(py)?;
+        val.call_method0(py, "__float__")
+    }
+
+    fn __bytes__(&self, py: Python<'_>) -> PyResult<PyObject> {
+        let val = self.to_python(py)?;
+        val.call_method0(py, "__bytes__")
+    }
+
+    fn __getattr__(&self, name: String, py: Python<'_>) -> PyResult<PyObject> {
+        let val = self.to_python(py)?;
+        val.getattr(py, name)
+    }
+
+    pub fn offset(&self) -> u64 {
+        self.offset
+    }
+
+    pub fn to_python(&self, py: Python<'_>) -> PyResult<PyObject> {
+        let reader = self
+            .reader
+            .read()
+            .map_err(|_| PyRuntimeError::new_err("Poisoned lock"))?;
+        let value_ref = ValueRef::new(&reader, self.offset);
+        let zoo_value = value_ref.to_value()?;
+        zoo_value_to_python(py, zoo_value)
+    }
+
+    fn __getitem__(&self, key: &Bound<'_, PyAny>, py: Python<'_>) -> PyResult<PyObject> {
+        let reader = self
+            .reader
+            .read()
+            .map_err(|_| PyRuntimeError::new_err("Poisoned lock"))?;
+        let value_ref = ValueRef::new(&reader, self.offset);
+        let tag = value_ref.tag()?;
+
+        if let Ok(slice) = key.downcast::<PySlice>() {
+            return {
+                macro_rules! handle_slice {
+                    ($len:expr, $get_fn:expr, $conv_fn:expr) => {{
+                        let indices = slice.indices($len as isize)?;
+                        let list = PyList::empty(py);
+                        let mut i = indices.start;
+                        while if indices.step > 0 {
+                            i < indices.stop
+                        } else {
+                            i > indices.stop
+                        } {
+                            let item = $get_fn(i)?;
+                            list.append($conv_fn(py, item)?)?;
+                            i += indices.step;
+                        }
+                        Ok(list.into_any().unbind())
+                    }};
+                }
+
+                match tag {
+                    ZooType::Array => handle_slice!(
+                        value_ref.array_len()?,
+                        |i| value_ref.array_get(i as usize),
+                        |py, item| extract_value(py, self.reader.clone(), item)
+                    ),
+                    _ if tag.is_packed() => handle_slice!(
+                        value_ref.packed_len()?,
+                        |i| value_ref.packed_get(i as usize),
+                        |py, val| zoo_value_to_python(py, val)
+                    ),
+                    ZooType::BigList => handle_slice!(
+                        {
+                            let (_, _, length, _) = value_ref.biglist_meta()?;
+                            length
+                        },
+                        |i| value_ref.biglist_get(i as u64),
+                        |py, item| extract_value(py, self.reader.clone(), item)
+                    ),
+                    _ => Err(PyRuntimeError::new_err("Value is not sliceable")),
+                }
+            };
+        }
+
+        match tag {
+            ZooType::Array => {
+                let index = key
+                    .extract::<usize>()
+                    .map_err(|_| PyIndexError::new_err("Array index must be an integer"))?;
+                let item_ref = value_ref.array_get(index).map_err(|e| match e {
+                    ZooError::OffsetOutOfBounds(_, _) => {
+                        PyIndexError::new_err("Array index out of range")
+                    }
+                    _ => e.into(),
+                })?;
+                extract_value(py, self.reader.clone(), item_ref)
+            }
+            ZooType::Object => {
+                let key_str = key
+                    .extract::<String>()
+                    .map_err(|_| PyKeyError::new_err("Object key must be a string"))?;
+                match value_ref.object_get(&key_str)? {
+                    Some(item_ref) => extract_value(py, self.reader.clone(), item_ref),
+                    None => Err(PyKeyError::new_err(key_str)),
+                }
+            }
+            _ if tag.is_packed() => {
+                let index = key
+                    .extract::<usize>()
+                    .map_err(|_| PyIndexError::new_err("Array index must be an integer"))?;
+                let val = value_ref.packed_get(index).map_err(|e| match e {
+                    ZooError::OffsetOutOfBounds(_, _) => {
+                        PyIndexError::new_err("Array index out of range")
+                    }
+                    _ => e.into(),
+                })?;
+                zoo_value_to_python(py, val)
+            }
+            ZooType::BigList => {
+                let index = key
+                    .extract::<u64>()
+                    .map_err(|_| PyIndexError::new_err("BigList index must be an integer"))?;
+                self.biglist_get(index, py)
+            }
+            _ => Err(PyRuntimeError::new_err(
+                "Value is not a container (Array, Object, or BigList)",
+            )),
+        }
+    }
+
+    fn __contains__(&self, key: &Bound<'_, PyAny>, py: Python<'_>) -> PyResult<bool> {
+        let val = self.to_python(py)?;
+        let bound = val.bind(py);
+        bound.contains(key)
+    }
+
+    #[pyo3(signature = (key, default=None))]
+    fn get(&self, key: String, default: Option<PyObject>, py: Python<'_>) -> PyResult<PyObject> {
+        let reader = self
+            .reader
+            .read()
+            .map_err(|_| PyRuntimeError::new_err("Poisoned lock"))?;
+        let value_ref = ValueRef::new(&reader, self.offset);
+        if value_ref.tag()? != ZooType::Object {
+            return Err(PyRuntimeError::new_err("Value is not an Object"));
+        }
+
+        match value_ref.object_get(&key)? {
+            Some(item_ref) => extract_value(py, self.reader.clone(), item_ref),
+            None => Ok(default.unwrap_or_else(|| py.None())),
+        }
+    }
+
+    fn items(&self, py: Python<'_>) -> PyResult<PyObject> {
+        let reader = self
+            .reader
+            .read()
+            .map_err(|_| PyRuntimeError::new_err("Poisoned lock"))?;
+        let value_ref = ValueRef::new(&reader, self.offset);
+        if value_ref.tag()? != ZooType::Object {
+            return Err(PyRuntimeError::new_err("Value is not an Object"));
+        }
+
+        let list = PyList::empty(py);
+        for (key, val_ref) in value_ref.object_iter()? {
+            let key_py = PyString::new(py, key).into_any();
+            let val_py = extract_value(py, self.reader.clone(), val_ref)?;
+            let tuple = (key_py, val_py).into_pyobject(py)?;
+            list.append(tuple)?;
+        }
+        Ok(list.into_any().unbind())
+    }
+
+    fn values(&self, py: Python<'_>) -> PyResult<PyObject> {
+        let reader = self
+            .reader
+            .read()
+            .map_err(|_| PyRuntimeError::new_err("Poisoned lock"))?;
+        let value_ref = ValueRef::new(&reader, self.offset);
+        if value_ref.tag()? != ZooType::Object {
+            return Err(PyRuntimeError::new_err("Value is not an Object"));
+        }
+
+        let list = PyList::empty(py);
+        for (_, val_ref) in value_ref.object_iter()? {
+            list.append(extract_value(py, self.reader.clone(), val_ref)?)?;
+        }
+        Ok(list.into_any().unbind())
+    }
+
+    fn __len__(&self) -> PyResult<usize> {
+        let reader = self
+            .reader
+            .read()
+            .map_err(|_| PyRuntimeError::new_err("Poisoned lock"))?;
+        let value_ref = ValueRef::new(&reader, self.offset);
+        let tag = value_ref.tag()?;
+
+        match tag {
+            ZooType::Array => Ok(value_ref.array_len()?),
+            ZooType::Object => Ok(value_ref.object_len()?),
+            ZooType::String => Ok(value_ref.as_str()?.len()),
+            ZooType::Binary => Ok(value_ref.as_binary()?.len()),
+            ZooType::PackedU8
+            | ZooType::PackedU16
+            | ZooType::PackedU32
+            | ZooType::PackedU64
+            | ZooType::PackedI8
+            | ZooType::PackedI16
+            | ZooType::PackedI32
+            | ZooType::PackedI64
+            | ZooType::PackedF32
+            | ZooType::PackedF64 => Ok(value_ref.packed_len()?),
+            ZooType::BigList => {
+                let (_, _, length, _) = value_ref.biglist_meta()?;
+                Ok(length as usize)
+            }
+            _ => Err(PyRuntimeError::new_err("Value has no length")),
+        }
+    }
+
+    fn is_array(&self) -> PyResult<bool> {
+        let reader = self
+            .reader
+            .read()
+            .map_err(|_| PyRuntimeError::new_err("Poisoned lock"))?;
+        let value_ref = ValueRef::new(&reader, self.offset);
+        let tag = value_ref.tag()?;
+        Ok(tag == ZooType::Array || tag.is_packed())
+    }
+
+    fn is_object(&self) -> PyResult<bool> {
+        let reader = self
+            .reader
+            .read()
+            .map_err(|_| PyRuntimeError::new_err("Poisoned lock"))?;
+        let value_ref = ValueRef::new(&reader, self.offset);
+        Ok(value_ref.tag()? == ZooType::Object)
+    }
+
+    fn is_biglist(&self) -> PyResult<bool> {
+        let reader = self
+            .reader
+            .read()
+            .map_err(|_| PyRuntimeError::new_err("Poisoned lock"))?;
+        let value_ref = ValueRef::new(&reader, self.offset);
+        Ok(value_ref.tag()? == ZooType::BigList)
+    }
+
+    fn biglist_meta(&self) -> PyResult<PyObject> {
+        let reader = self
+            .reader
+            .read()
+            .map_err(|_| PyRuntimeError::new_err("Poisoned lock"))?;
+        let value_ref = ValueRef::new(&reader, self.offset);
+        let (ps, h, l, tr) = value_ref.biglist_meta()?;
+        Python::with_gil(|py| {
+            let dict = PyDict::new(py);
+            dict.set_item("page_size", ps)?;
+            dict.set_item("height", h)?;
+            dict.set_item("length", l)?;
+            dict.set_item("tree_root", tr)?;
+            Ok(dict.into_any().unbind())
+        })
+    }
+
+    fn biglist_get(&self, index: u64, py: Python<'_>) -> PyResult<PyObject> {
+        let reader = self
+            .reader
+            .read()
+            .map_err(|_| PyRuntimeError::new_err("Poisoned lock"))?;
+        let value_ref = ValueRef::new(&reader, self.offset);
+        let item_ref = value_ref.biglist_get(index)?;
+        extract_value(py, self.reader.clone(), item_ref)
+    }
+
+    fn keys(&self, _py: Python<'_>) -> PyResult<Vec<String>> {
+        let reader = self
+            .reader
+            .read()
+            .map_err(|_| PyRuntimeError::new_err("Poisoned lock"))?;
+        let value_ref = ValueRef::new(&reader, self.offset);
+        if value_ref.tag()? != ZooType::Object {
+            return Err(PyRuntimeError::new_err("Value is not an Object"));
+        }
+        Ok(value_ref
+            .object_keys()?
+            .into_iter()
+            .map(String::from)
+            .collect())
+    }
+
+    fn __iter__(&self, py: Python<'_>) -> PyResult<PyObject> {
+        let reader = self
+            .reader
+            .read()
+            .map_err(|_| PyRuntimeError::new_err("Poisoned lock"))?;
+        let value_ref = ValueRef::new(&reader, self.offset);
+        let tag = value_ref.tag()?;
+
+        match tag {
+            ZooType::Array => {
+                let length = value_ref.array_len()? as u64;
+                Ok(PyValueRefIter {
+                    reader: self.reader.clone(),
+                    offset: self.offset,
+                    index: 0,
+                    length,
+                    tag,
+                }
+                .into_pyobject(py)?
+                .into_any()
+                .unbind())
+            }
+            ZooType::BigList => {
+                let length = value_ref.biglist_meta()?.2;
+                Ok(PyValueRefIter {
+                    reader: self.reader.clone(),
+                    offset: self.offset,
+                    index: 0,
+                    length,
+                    tag,
+                }
+                .into_pyobject(py)?
+                .into_any()
+                .unbind())
+            }
+            _ if tag.is_packed() => {
+                let length = value_ref.packed_len()? as u64;
+                Ok(PyValueRefIter {
+                    reader: self.reader.clone(),
+                    offset: self.offset,
+                    index: 0,
+                    length,
+                    tag,
+                }
+                .into_pyobject(py)?
+                .into_any()
+                .unbind())
+            }
+            ZooType::Object => {
+                let keys = value_ref.object_keys()?;
+                let py_keys = PyList::new(py, keys)?;
+                Ok(py_keys.call_method0("__iter__")?.unbind())
+            }
+            _ => {
+                let val = self.to_python(py)?;
+                Ok(val.call_method0(py, "__iter__")?)
+            }
+        }
+    }
+
+    fn __eq__(&self, other: &Bound<'_, PyAny>, py: Python<'_>) -> PyResult<bool> {
+        let reader = self
+            .reader
+            .read()
+            .map_err(|_| PyRuntimeError::new_err("Poisoned lock"))?;
+        let value_ref = ValueRef::new(&reader, self.offset);
+        let tag = value_ref.tag()?;
+
+        if tag.is_primitive()
+            || tag == ZooType::String
+            || tag == ZooType::Binary
+            || tag.is_compressed()
+        {
+            let self_val = self.to_python(py)?;
+            return self_val.bind(py).eq(other);
+        }
+
+        if (tag == ZooType::Array || tag == ZooType::BigList) && other.downcast::<PyList>().is_ok()
+        {
+            let other_list = other.downcast::<PyList>().unwrap();
+            let self_len = if tag == ZooType::Array {
+                value_ref.array_len()? as u64
+            } else {
+                value_ref.biglist_meta()?.2
+            };
+
+            if self_len != other_list.len() as u64 {
+                return Ok(false);
+            }
+
+            for i in 0..self_len {
+                let item_self = if tag == ZooType::Array {
+                    extract_value(py, self.reader.clone(), value_ref.array_get(i as usize)?)?
+                } else {
+                    extract_value(py, self.reader.clone(), value_ref.biglist_get(i)?)?
+                };
+                let item_other = other_list.get_item(i as usize)?;
+                if !item_self.bind(py).eq(item_other)? {
+                    return Ok(false);
+                }
+            }
+            return Ok(true);
+        }
+
+        if tag.is_packed() && other.downcast::<PyList>().is_ok() {
+            let other_list = other.downcast::<PyList>().unwrap();
+            let self_len = value_ref.packed_len()?;
+            if self_len != other_list.len() {
+                return Ok(false);
+            }
+            for i in 0..self_len {
+                let item_self = zoo_value_to_python(py, value_ref.packed_get(i)?)?;
+                let item_other = other_list.get_item(i)?;
+                if !item_self.bind(py).eq(item_other)? {
+                    return Ok(false);
+                }
+            }
+            return Ok(true);
+        }
+
+        if tag == ZooType::Object && other.downcast::<PyDict>().is_ok() {
+            let other_dict = other.downcast::<PyDict>().unwrap();
+            let self_len = value_ref.object_len()?;
+            if self_len != other_dict.len() {
+                return Ok(false);
+            }
+
+            for i in 0..self_len {
+                let (key, item_ref) = value_ref.object_get_entry_at(i)?;
+                let item_self = extract_value(py, self.reader.clone(), item_ref)?;
+                let item_other = match other_dict.get_item(key)? {
+                    Some(val) => val,
+                    None => return Ok(false),
+                };
+                if !item_self.bind(py).eq(item_other)? {
+                    return Ok(false);
+                }
+            }
+            return Ok(true);
+        }
+
+        Ok(false)
+    }
+}

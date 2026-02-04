@@ -1,0 +1,116 @@
+use std::fs::{File, OpenOptions};
+use std::io::{Seek, SeekFrom, Write};
+use std::path::Path;
+use std::time::{SystemTime, UNIX_EPOCH};
+
+use crate::constants::{FOOTER_SIZE, HEADER_SIZE};
+use crate::error::{Result, ZooError};
+use crate::types::{FileFooter, FileHeader};
+
+pub(crate) mod complex;
+pub(crate) mod primitives;
+
+pub struct ZooWriter {
+    pub(crate) file: File,
+    pub(crate) buffer: Vec<u8>,
+    pub(crate) base_offset: u64,
+    pub(crate) previous_footer_offset: u64,
+    pub(crate) transaction_id: u64,
+}
+
+impl ZooWriter {
+    pub fn create<P: AsRef<Path>>(path: P) -> Result<Self> {
+        let file = OpenOptions::new()
+            .read(true)
+            .write(true)
+            .create(true)
+            .truncate(true)
+            .open(path)?;
+
+        let uuid = uuid::Uuid::new_v4();
+        let created_at = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos() as u64;
+
+        let header = FileHeader::new(*uuid.as_bytes(), created_at);
+        let header_bytes = header.to_bytes();
+
+        let mut writer = Self {
+            file,
+            buffer: Vec::new(),
+            base_offset: HEADER_SIZE as u64,
+            previous_footer_offset: 0,
+            transaction_id: 0,
+        };
+
+        writer.file.write_all(&header_bytes)?;
+        Ok(writer)
+    }
+
+    pub fn open<P: AsRef<Path>>(path: P) -> Result<Self> {
+        let mut file = OpenOptions::new().read(true).write(true).open(path)?;
+
+        let file_size = file.seek(SeekFrom::End(0))?;
+        if file_size < (HEADER_SIZE + FOOTER_SIZE) as u64 {
+            return Err(ZooError::FileTooSmall);
+        }
+
+        file.seek(SeekFrom::Start(0))?;
+        let mut header_bytes = [0u8; HEADER_SIZE];
+        std::io::Read::read_exact(&mut file, &mut header_bytes)?;
+        FileHeader::from_bytes(&header_bytes)?;
+
+        file.seek(SeekFrom::End(-(FOOTER_SIZE as i64)))?;
+        let mut footer_bytes = [0u8; FOOTER_SIZE];
+        std::io::Read::read_exact(&mut file, &mut footer_bytes)?;
+        let footer = FileFooter::from_bytes(&footer_bytes)?;
+
+        let previous_footer_offset = file_size - FOOTER_SIZE as u64;
+        let transaction_id = footer.transaction_id;
+
+        Ok(Self {
+            file,
+            buffer: Vec::new(),
+            base_offset: file_size,
+            previous_footer_offset,
+            transaction_id,
+        })
+    }
+
+    pub fn current_offset(&self) -> u64 {
+        self.base_offset + self.buffer.len() as u64
+    }
+
+    pub fn flush(&mut self) -> Result<()> {
+        if self.buffer.is_empty() {
+            return Ok(());
+        }
+        self.file.write_all(&self.buffer)?;
+        self.base_offset += self.buffer.len() as u64;
+        self.buffer.clear();
+        Ok(())
+    }
+
+    pub fn commit(&mut self, root_offset: u64) -> Result<u64> {
+        self.write_padding();
+
+        let new_transaction_id = self.transaction_id + 1;
+        let footer = FileFooter::new(root_offset, new_transaction_id, self.previous_footer_offset);
+        let footer_bytes = footer.to_bytes();
+
+        self.buffer.extend_from_slice(&footer_bytes);
+
+        self.file.write_all(&self.buffer)?;
+        self.file.sync_all()?;
+
+        let new_footer_offset = self.base_offset + self.buffer.len() as u64 - FOOTER_SIZE as u64;
+
+        self.base_offset = new_footer_offset + FOOTER_SIZE as u64;
+        self.previous_footer_offset = new_footer_offset;
+        self.transaction_id = new_transaction_id;
+        self.buffer.clear();
+
+        Ok(new_transaction_id)
+    }
+}

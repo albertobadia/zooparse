@@ -30,6 +30,7 @@ pub enum ZooValue {
     PackedF64(Vec<f64>),
     CompressedString(String, i32),
     CompressedBinary(Vec<u8>, i32),
+    BigList(Vec<ZooValue>),
 }
 
 macro_rules! define_into_packed {
@@ -73,11 +74,12 @@ impl ZooValue {
             Self::PackedF64(_) => ZooType::PackedF64,
             Self::CompressedString(_, _) => ZooType::CompressedString,
             Self::CompressedBinary(_, _) => ZooType::CompressedBinary,
+            Self::BigList(_) => ZooType::BigList,
         }
     }
 
     pub fn is_valid_root(&self) -> bool {
-        matches!(self, Self::Array(_) | Self::Object(_))
+        matches!(self, Self::Array(_) | Self::Object(_) | Self::BigList(_))
     }
 
     define_into_packed!(

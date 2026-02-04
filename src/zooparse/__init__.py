@@ -39,10 +39,11 @@ from zooparse.zooparse_rust_core import (
 from zooparse.zooparse_rust_core import (
     PyZooWriter as ZooWriter,
 )
-from zooparse.zooparse_rust_core import ZooBigList as NativeZooBigList
 from zooparse.zooparse_rust_core import (
+    SmallArray,
     get_version,
 )
+from zooparse.zooparse_rust_core import ZooBigList as NativeZooBigList
 
 
 class CompressedValue:
@@ -106,12 +107,20 @@ class ZooParse:
 
     @property
     def root(self) -> Any:
+        if self._pending_root is not None:
+            return self._pending_root
         if self._reader is not None:
             return self._reader.root
         return None
 
     @root.setter
     def root(self, value: Any) -> None:
+        if isinstance(value, list) and not value:
+            # If someone sets root = [], assume they want an appendable BigList
+            self._pending_root = ZooBigList(self)
+            self._pending_offset = None
+            return
+
         writer = self._ensure_writer()
         self._pending_offset = writer.write(value)
         self._pending_root = value
@@ -145,6 +154,11 @@ class ZooParse:
 
     def commit(self, offset: int | None = None) -> int:
         writer = self._ensure_writer()
+
+        # If we have a pending BigList root, finish it first
+        if offset is None and isinstance(self._pending_root, ZooBigList):
+            offset = self._pending_root._native.finish(writer)
+
         commit_offset = offset if offset is not None else self._pending_offset
         if commit_offset is None:
             raise RuntimeError("No pending write to commit")
@@ -215,6 +229,7 @@ __all__ = [
     "ZooBigList",
     "ZooReader",
     "ZooWriter",
+    "SmallArray",
     "CompressedValue",
     "PackedU8",
     "PackedU16",
