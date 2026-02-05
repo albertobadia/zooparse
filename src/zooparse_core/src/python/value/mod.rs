@@ -269,16 +269,13 @@ impl PyValueRef {
         }
 
         let length = value_ref.object_len()? as u64;
-        Ok(PyValueRefIter {
-            reader: self.reader.clone(),
-            offset: self.offset,
-            index: 0,
+        Ok(PyValueRefIter::new(
+            self.reader.clone(),
+            self.offset,
             length,
-            start: 0,
-            step: 1,
             tag,
-            iter_type: IterType::Items,
-        }
+            IterType::Items,
+        )
         .into_pyobject(py)?
         .into_any()
         .unbind())
@@ -293,16 +290,13 @@ impl PyValueRef {
         }
 
         let length = value_ref.object_len()? as u64;
-        Ok(PyValueRefIter {
-            reader: self.reader.clone(),
-            offset: self.offset,
-            index: 0,
+        Ok(PyValueRefIter::new(
+            self.reader.clone(),
+            self.offset,
             length,
-            start: 0,
-            step: 1,
             tag,
-            iter_type: IterType::Values,
-        }
+            IterType::Values,
+        )
         .into_pyobject(py)?
         .into_any()
         .unbind())
@@ -396,16 +390,13 @@ impl PyValueRef {
         }
 
         let length = value_ref.object_len()? as u64;
-        Ok(PyValueRefIter {
-            reader: self.reader.clone(),
-            offset: self.offset,
-            index: 0,
+        Ok(PyValueRefIter::new(
+            self.reader.clone(),
+            self.offset,
             length,
-            start: 0,
-            step: 1,
             tag,
-            iter_type: IterType::Keys,
-        }
+            IterType::Keys,
+        )
         .into_pyobject(py)?
         .into_any()
         .unbind())
@@ -419,65 +410,56 @@ impl PyValueRef {
         match tag {
             ZooType::Array => {
                 let length = value_ref.array_len()? as u64;
-                Ok(PyValueRefIter {
-                    reader: self.reader.clone(),
-                    offset: self.offset,
-                    index: 0,
+                Ok(PyValueRefIter::new(
+                    self.reader.clone(),
+                    self.offset,
                     length,
-                    start: 0,
-                    step: 1,
                     tag,
-                    iter_type: IterType::Values,
-                }
+                    IterType::Values,
+                )
                 .into_pyobject(py)?
                 .into_any()
                 .unbind())
             }
             ZooType::BigList => {
                 let length = value_ref.biglist_meta()?.2;
-                Ok(PyValueRefIter {
-                    reader: self.reader.clone(),
-                    offset: self.offset,
-                    index: 0,
+                Ok(PyValueRefIter::new(
+                    self.reader.clone(),
+                    self.offset,
                     length,
-                    start: 0,
-                    step: 1,
                     tag,
-                    iter_type: IterType::Values,
-                }
+                    IterType::Values,
+                )
                 .into_pyobject(py)?
                 .into_any()
                 .unbind())
             }
             _ if tag.is_packed() => {
                 let length = value_ref.packed_len()? as u64;
-                Ok(PyValueRefIter {
-                    reader: self.reader.clone(),
-                    offset: self.offset,
-                    index: 0,
+                Ok(PyValueRefIter::new(
+                    self.reader.clone(),
+                    self.offset,
                     length,
-                    start: 0,
-                    step: 1,
                     tag,
-                    iter_type: IterType::Values,
-                }
+                    IterType::Values,
+                )
                 .into_pyobject(py)?
                 .into_any()
                 .unbind())
             }
-            ZooType::Object => Ok(PyValueRefIter {
-                reader: self.reader.clone(),
-                offset: self.offset,
-                index: 0,
-                length: value_ref.object_len()? as u64,
-                start: 0,
-                step: 1,
-                tag,
-                iter_type: IterType::Keys,
+            ZooType::Object => {
+                let length = value_ref.object_len()? as u64;
+                Ok(PyValueRefIter::new(
+                    self.reader.clone(),
+                    self.offset,
+                    length,
+                    tag,
+                    IterType::Keys,
+                )
+                .into_pyobject(py)?
+                .into_any()
+                .unbind())
             }
-            .into_pyobject(py)?
-            .into_any()
-            .unbind()),
             _ => {
                 let val = self.to_python(py)?;
                 Ok(val.call_method0(py, "__iter__")?)

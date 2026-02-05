@@ -101,7 +101,7 @@ def run_benchmark(path, num_workers, total_samples, max_index, pattern="random")
 
 
 if __name__ == "__main__":
-    PATH = "large_zoo.zoo"
+    PATH = "examples/sample_data/large_zoo.zoo"
     if not os.path.exists(PATH):
         print(f"Error: {PATH} not found. Run generate_zoo.py first")
         exit(1)

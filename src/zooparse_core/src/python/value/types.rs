@@ -26,6 +26,48 @@ pub struct PyValueRefIter {
     pub(crate) iter_type: IterType,
 }
 
+impl PyValueRefIter {
+    pub fn new(
+        reader: Arc<ZooReader>,
+        offset: u64,
+        length: u64,
+        tag: ZooType,
+        iter_type: IterType,
+    ) -> Self {
+        Self {
+            reader,
+            offset,
+            index: 0,
+            length,
+            start: 0,
+            step: 1,
+            tag,
+            iter_type,
+        }
+    }
+
+    pub fn with_range(
+        reader: Arc<ZooReader>,
+        offset: u64,
+        length: u64,
+        start: u64,
+        step: i64,
+        tag: ZooType,
+        iter_type: IterType,
+    ) -> Self {
+        Self {
+            reader,
+            offset,
+            index: 0,
+            length,
+            start,
+            step,
+            tag,
+            iter_type,
+        }
+    }
+}
+
 #[pymethods]
 impl PyValueRefIter {
     fn __next__(&mut self, py: Python<'_>) -> PyResult<Option<PyObject>> {
@@ -34,19 +76,18 @@ impl PyValueRefIter {
         }
 
         let real_idx = (self.start as i64 + self.index as i64 * self.step) as usize;
-        let reader_arc = self.reader.clone();
-        let reader = &*reader_arc;
-
+        let reader = &*self.reader;
         let value_ref = ValueRef::new(reader, self.offset);
 
         let item = match self.tag {
             ZooType::Array => {
-                let item_ref = value_ref.array_get(real_idx)?;
-                extract_value(py, reader_arc.clone(), item_ref)?
+                let item_off = self.read_u64_at(self.offset + 16 + (real_idx as u64 * 8))?;
+                let item_ref = ValueRef::new(reader, item_off);
+                extract_value(py, self.reader.clone(), item_ref)?
             }
             ZooType::BigList => {
                 let item_ref = value_ref.biglist_get(real_idx as u64)?;
-                extract_value(py, reader_arc.clone(), item_ref)?
+                extract_value(py, self.reader.clone(), item_ref)?
             }
             ZooType::Object => match self.iter_type {
                 IterType::Keys => {
@@ -55,12 +96,12 @@ impl PyValueRefIter {
                 }
                 IterType::Values => {
                     let (_, val_ref) = value_ref.object_get_entry_at(real_idx)?;
-                    extract_value(py, reader_arc.clone(), val_ref)?
+                    extract_value(py, self.reader.clone(), val_ref)?
                 }
                 IterType::Items => {
                     let (key, val_ref) = value_ref.object_get_entry_at(real_idx)?;
                     let key_py = PyString::new(py, key).into_any();
-                    let val_py = extract_value(py, reader_arc.clone(), val_ref)?;
+                    let val_py = extract_value(py, self.reader.clone(), val_ref)?;
                     (key_py, val_py).into_pyobject(py)?.into_any().unbind()
                 }
             },
@@ -77,6 +118,21 @@ impl PyValueRefIter {
 
     fn __iter__(slf: PyRef<'_, Self>) -> PyRef<'_, Self> {
         slf
+    }
+}
+
+impl PyValueRefIter {
+    fn read_u64_at(&self, offset: u64) -> crate::error::Result<u64> {
+        let reader = &*self.reader;
+        let bytes = reader.bytes();
+        if offset + 8 > bytes.len() as u64 {
+            return Err(crate::error::ZooError::OffsetOutOfBounds(
+                offset + 8,
+                bytes.len() as u64,
+            ));
+        }
+        let buf = &bytes[offset as usize..offset as usize + 8];
+        Ok(u64::from_le_bytes(buf.try_into().unwrap()))
     }
 }
 
@@ -180,16 +236,15 @@ impl PyZooSlice {
     }
 
     fn __iter__(slf: PyRef<'_, Self>) -> PyValueRefIter {
-        PyValueRefIter {
-            reader: slf.reader.clone(),
-            offset: slf.offset,
-            index: 0,
-            length: slf.slice_len as u64,
-            start: slf.start as u64,
-            step: slf.step as i64,
-            tag: slf.tag,
-            iter_type: IterType::Values,
-        }
+        PyValueRefIter::with_range(
+            slf.reader.clone(),
+            slf.offset,
+            slf.slice_len as u64,
+            slf.start as u64,
+            slf.step as i64,
+            slf.tag,
+            IterType::Values,
+        )
     }
 
     fn __repr__(&self) -> String {
