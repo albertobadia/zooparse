@@ -1,12 +1,11 @@
-use lru::LruCache;
 use std::fs::{File, OpenOptions};
 use std::io::{Seek, SeekFrom, Write};
-use std::num::NonZeroUsize;
 use std::path::Path;
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use crate::constants::{FOOTER_SIZE, HEADER_SIZE, MAX_BUFFER_SIZE, MAX_STRING_CACHE_ENTRIES};
+use crate::constants::{FOOTER_SIZE, HEADER_SIZE, MAX_BUFFER_SIZE};
 use crate::error::{Result, ZooError};
+use crate::io::TinyCache;
 use crate::types::{FileFooter, FileHeader, ZooType};
 
 pub(crate) mod complex;
@@ -18,7 +17,7 @@ pub struct ZooWriter {
     pub(crate) base_offset: u64,
     pub(crate) previous_footer_offset: u64,
     pub(crate) transaction_id: u64,
-    pub(crate) string_cache: LruCache<String, u64>,
+    pub(crate) string_cache: TinyCache<String, u64, 1024>,
 }
 
 impl ZooWriter {
@@ -45,7 +44,7 @@ impl ZooWriter {
             base_offset: HEADER_SIZE as u64,
             previous_footer_offset: 0,
             transaction_id: 0,
-            string_cache: LruCache::new(NonZeroUsize::new(MAX_STRING_CACHE_ENTRIES).unwrap()),
+            string_cache: TinyCache::new(),
         };
 
         writer.file.write_all(&header_bytes)?;
@@ -79,7 +78,7 @@ impl ZooWriter {
             base_offset,
             previous_footer_offset: footer_offset,
             transaction_id,
-            string_cache: LruCache::new(NonZeroUsize::new(MAX_STRING_CACHE_ENTRIES).unwrap()),
+            string_cache: TinyCache::new(),
         })
     }
 

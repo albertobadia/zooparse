@@ -1,11 +1,11 @@
 use std::fs::File;
 use std::path::Path;
 
-use std::num::NonZeroUsize;
 use std::sync::Mutex;
 
-use lru::LruCache;
 use memmap2::Mmap;
+
+use crate::io::TinyCache;
 
 use crate::constants::{FOOTER_SIZE, HEADER_SIZE};
 use crate::error::{Result, ZooError};
@@ -18,7 +18,7 @@ pub struct ZooReader {
     header: FileHeader,
     footer: FileFooter,
     footer_offset: u64,
-    pub(crate) node_cache: Mutex<LruCache<(u64, u64), u64>>,
+    pub(crate) node_cache: [Mutex<TinyCache<(u64, u64), u64, 256>>; 16],
 }
 
 impl ZooReader {
@@ -41,7 +41,7 @@ impl ZooReader {
             header,
             footer,
             footer_offset,
-            node_cache: Mutex::new(LruCache::new(NonZeroUsize::new(4096).unwrap())),
+            node_cache: Default::default(),
         })
     }
 

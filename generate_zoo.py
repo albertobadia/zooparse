@@ -8,7 +8,6 @@ import zooparse
 
 OUTPUT_FILE = "large_zoo.zoo"
 CHUNK_SIZE = 10000
-FLUSH_INTERVAL_MB = 1000
 
 
 def generate_user(index):
@@ -69,7 +68,6 @@ def generate_zoo_file():
 
     user_count = 0
     start_time = time.time()
-    last_flush_size = 0
 
     try:
         while True:
@@ -79,11 +77,6 @@ def generate_zoo_file():
                 user_count += 1
 
             total_bytes_written = zoo.current_size
-
-            size_mb = total_bytes_written / 1024 / 1024
-            if size_mb - last_flush_size >= FLUSH_INTERVAL_MB:
-                zoo.flush()
-                last_flush_size = size_mb
 
             if total_bytes_written >= target_bytes:
                 break

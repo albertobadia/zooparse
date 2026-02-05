@@ -1,5 +1,5 @@
 use super::ZooWriter;
-use crate::constants::{ALIGNMENT, MAX_BINARY_LENGTH, MAX_STRING_LENGTH};
+use crate::constants::{MAX_BINARY_LENGTH, MAX_STRING_LENGTH};
 use crate::error::{Result, ZooError};
 use crate::types::ZooType;
 
@@ -15,18 +15,9 @@ macro_rules! define_write_primitive {
     }
 }
 
-fn align_offset(offset: u64) -> u64 {
-    let remainder = offset % ALIGNMENT as u64;
-    if remainder == 0 {
-        offset
-    } else {
-        offset + (ALIGNMENT as u64 - remainder)
-    }
-}
-
 impl ZooWriter {
     pub(crate) fn write_padding(&mut self) {
-        let aligned = align_offset(self.current_offset());
+        let aligned = crate::io::align_to_64(self.current_offset());
         let padding = (aligned - self.current_offset()) as usize;
         if padding > 0 {
             self.buffer.resize(self.buffer.len() + padding, 0);
@@ -51,7 +42,7 @@ impl ZooWriter {
 
     pub fn write_string(&mut self, value: &str) -> Result<u64> {
         // Check cache first
-        if let Some(&offset) = self.string_cache.get(value) {
+        if let Some(offset) = self.string_cache.get(value) {
             return Ok(offset);
         }
 

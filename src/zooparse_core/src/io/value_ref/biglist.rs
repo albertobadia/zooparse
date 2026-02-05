@@ -63,9 +63,10 @@ impl<'a> ValueRef<'a> {
             let parent_off = curr_off;
 
             // Check cache first
+            let shard_idx = ((parent_off ^ child_idx) as usize) % 16;
             let cached_child_off = {
-                let mut cache = self.reader.node_cache.lock().unwrap();
-                cache.get(&(parent_off, child_idx)).copied()
+                let cache = self.reader.node_cache[shard_idx].lock().unwrap();
+                cache.get(&(parent_off, child_idx))
             };
 
             if let Some(child_off) = cached_child_off {
@@ -73,7 +74,7 @@ impl<'a> ValueRef<'a> {
             } else {
                 let next_item_ref_off = parent_off + 16 + (child_idx * 8);
 
-                // Prefetch the next offset to minimize stall when reading it
+                // Prefetch logic...
                 #[cfg(target_arch = "x86_64")]
                 unsafe {
                     use core::arch::x86_64::{_MM_HINT_T0, _mm_prefetch};
@@ -85,7 +86,7 @@ impl<'a> ValueRef<'a> {
 
                 curr_off = self.read_u64_at(next_item_ref_off)?;
 
-                // Prefetch the next node's header
+                // Prefetch logic...
                 #[cfg(target_arch = "x86_64")]
                 unsafe {
                     use core::arch::x86_64::{_MM_HINT_T0, _mm_prefetch};
@@ -96,7 +97,7 @@ impl<'a> ValueRef<'a> {
                 }
 
                 // Update cache
-                let mut cache = self.reader.node_cache.lock().unwrap();
+                let mut cache = self.reader.node_cache[shard_idx].lock().unwrap();
                 cache.put((parent_off, child_idx), curr_off);
             }
         }

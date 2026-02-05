@@ -1,9 +1,11 @@
 mod builder;
+pub(crate) mod cache;
 mod reader;
 pub mod value_ref;
 pub mod writer;
 
 pub use builder::BigListBuilder;
+pub(crate) use cache::TinyCache;
 pub use reader::ZooReader;
 pub use value_ref::ValueRef;
 pub use writer::ZooWriter;
@@ -23,16 +25,19 @@ pub(crate) fn find_footer_in_bytes(bytes: &[u8]) -> Result<(FileFooter, u64)> {
 
     // Search backwards for the MAGIC number at the end of the footer.
     if let Some(pos) = slice.windows(8).rposition(|window| window == MAGIC) {
-        // pos is relative to slice, so real offset is search_start + pos.
-        // MAGIC is at the end of the 64-byte footer (bytes 56-63).
+        // MAGIC is at the end of the 64-byte footer (bytes 56-63 relative to footer start).
+        // Verification: pos must be at least 56 to allow a full footer after search_start.
         if pos >= 56 {
             let footer_offset = (search_start + pos - 56) as u64;
 
-            if footer_offset + FOOTER_SIZE as u64 <= size as u64 {
+            // Ensure the footer doesn't overlap with the header and fits within the slice.
+            if footer_offset >= HEADER_SIZE as u64
+                && footer_offset + FOOTER_SIZE as u64 <= size as u64
+            {
                 let footer_bytes: &[u8; FOOTER_SIZE] = bytes
                     [footer_offset as usize..(footer_offset + FOOTER_SIZE as u64) as usize]
                     .try_into()
-                    .map_err(|_| ZooError::InvalidMagic)?; // Should not happen
+                    .map_err(|_| ZooError::InvalidMagic)?;
 
                 if let Ok(footer) = FileFooter::from_bytes(footer_bytes) {
                     return Ok((footer, footer_offset));
@@ -42,4 +47,10 @@ pub(crate) fn find_footer_in_bytes(bytes: &[u8]) -> Result<(FileFooter, u64)> {
     }
 
     Err(ZooError::NoValidFooter)
+}
+
+/// Aligns a value to the next 64-byte boundary.
+#[inline]
+pub(crate) fn align_to_64(offset: u64) -> u64 {
+    (offset + 63) & !63
 }
