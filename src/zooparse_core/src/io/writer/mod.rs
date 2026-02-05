@@ -1,3 +1,4 @@
+use std::collections::HashMap;
 use std::fs::{File, OpenOptions};
 use std::io::{Seek, SeekFrom, Write};
 use std::path::Path;
@@ -16,6 +17,7 @@ pub struct ZooWriter {
     pub(crate) base_offset: u64,
     pub(crate) previous_footer_offset: u64,
     pub(crate) transaction_id: u64,
+    pub(crate) string_cache: HashMap<String, u64>,
 }
 
 impl ZooWriter {
@@ -42,6 +44,7 @@ impl ZooWriter {
             base_offset: HEADER_SIZE as u64,
             previous_footer_offset: 0,
             transaction_id: 0,
+            string_cache: HashMap::new(),
         };
 
         writer.file.write_all(&header_bytes)?;
@@ -75,6 +78,7 @@ impl ZooWriter {
             base_offset: file_size,
             previous_footer_offset,
             transaction_id,
+            string_cache: HashMap::new(),
         })
     }
 

@@ -27,9 +27,11 @@ impl<'a> ValueRef<'a> {
         let mut remaining_idx = index;
         let mut items_per_branch = 1u64;
 
-        // Pre-calculate items_per_branch for the top level
+        // Pre-calculate items_per_branch for the top level with overflow check
         for _ in 0..height {
-            items_per_branch *= page_size as u64;
+            items_per_branch = items_per_branch
+                .checked_mul(page_size as u64)
+                .ok_or_else(|| ZooError::Io(std::io::Error::other("BigList height overflow")))?;
         }
 
         for _ in (1..=height).rev() {
@@ -49,5 +51,33 @@ impl<'a> ValueRef<'a> {
         let final_off_pos = curr_off + 16 + (remaining_idx * 8);
         let final_item_off = self.read_u64_at(final_off_pos)?;
         Ok(ValueRef::new(self.reader, final_item_off))
+    }
+
+    pub fn biglist_warm_up(&self) -> Result<()> {
+        let (_, height, _, tree_root_off) = self.biglist_meta()?;
+        self.warm_up_node(tree_root_off, height)
+    }
+
+    fn warm_up_node(&self, offset: u64, height: u8) -> Result<()> {
+        let node_ref = ValueRef::new(self.reader, offset);
+        let len = node_ref.array_len()?;
+
+        // "Touch" the node bytes to bring them into Page Cache.
+        let node_size = 16 + (len as u64 * 8);
+        let bytes = self.reader.bytes();
+        let mut _sum = 0u8;
+        for i in (0..node_size).step_by(4096) {
+            _sum ^= bytes[(offset + i) as usize];
+        }
+        // Touch last byte too
+        _sum ^= bytes[(offset + node_size - 1) as usize];
+
+        if height > 0 {
+            for i in 0..len {
+                let child_off = node_ref.read_u64_at(offset + 16 + (i as u64 * 8))?;
+                self.warm_up_node(child_off, height - 1)?;
+            }
+        }
+        Ok(())
     }
 }

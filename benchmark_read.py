@@ -15,6 +15,7 @@ def run_benchmark():
     # Initial open
     start = time.perf_counter()
     zoo = zooparse.open(FILENAME)
+    zoo.preload()
     open_time = time.perf_counter() - start
     print(f"Open Time: {open_time:.6f} s")
 

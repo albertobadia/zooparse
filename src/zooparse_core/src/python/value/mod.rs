@@ -426,6 +426,19 @@ impl PyValueRef {
         extract_value(py, self.reader.clone(), item_ref)
     }
 
+    fn warm_up(&self) -> PyResult<()> {
+        let reader = self
+            .reader
+            .read()
+            .map_err(|_| PyRuntimeError::new_err("Poisoned lock"))?;
+        let value_ref = ValueRef::new(&reader, self.offset);
+        let tag = value_ref.tag()?;
+        if tag == ZooType::BigList {
+            value_ref.biglist_warm_up()?;
+        }
+        Ok(())
+    }
+
     fn keys(&self, py: Python<'_>) -> PyResult<PyObject> {
         let reader = self
             .reader

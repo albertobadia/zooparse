@@ -56,7 +56,9 @@ impl PyValueRefIter {
                     let mut curr_off = value_ref.biglist_meta()?.3;
                     let mut items_per_branch = 1u64;
                     for _ in 0..height {
-                        items_per_branch *= page_size as u64;
+                        items_per_branch = items_per_branch
+                            .checked_mul(page_size as u64)
+                            .ok_or_else(|| PyRuntimeError::new_err("BigList height overflow"))?;
                     }
 
                     let mut remaining_idx = self.index;

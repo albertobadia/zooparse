@@ -50,6 +50,10 @@ impl ZooWriter {
     }
 
     pub fn write_string(&mut self, value: &str) -> Result<u64> {
+        if let Some(&offset) = self.string_cache.get(value) {
+            return Ok(offset);
+        }
+
         let bytes = value.as_bytes();
         if bytes.len() as u64 > MAX_STRING_LENGTH {
             return Err(ZooError::LengthExceedsLimit(bytes.len() as u64));
@@ -57,6 +61,12 @@ impl ZooWriter {
         let offset = self.prepare_tagged_write(ZooType::String, 7);
         self.buffer.extend((bytes.len() as u64).to_le_bytes());
         self.buffer.extend_from_slice(bytes);
+
+        // Cache short to medium strings to reduce file size without excessive memory usage.
+        if bytes.len() <= 1024 {
+            self.string_cache.insert(value.to_string(), offset);
+        }
+
         Ok(offset)
     }
 

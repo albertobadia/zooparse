@@ -40,16 +40,23 @@ impl ZooReader {
     }
 
     fn find_valid_footer(mmap: &Mmap) -> Result<(FileFooter, u64)> {
-        let file_size = mmap.len() as u64;
-        if file_size < (HEADER_SIZE + FOOTER_SIZE) as u64 {
+        let file_size = mmap.len();
+        if file_size < HEADER_SIZE + FOOTER_SIZE {
             return Err(ZooError::FileTooSmall);
         }
 
-        let mut offset = file_size - FOOTER_SIZE as u64;
+        // Search for the footer's MAGIC number starting from the end of the file.
+        // MAGIC is located in the last 8 bytes of the footer block.
+        let search_start = HEADER_SIZE;
 
-        loop {
-            let magic_start = (offset + 56) as usize;
-            if mmap[magic_start..magic_start + 8] == crate::constants::MAGIC {
+        let slice = &mmap[search_start..file_size];
+        let magic = crate::constants::MAGIC;
+
+        // Search backwards to find the most recent footer.
+        if let Some(pos) = slice.windows(8).rposition(|window| window == magic) {
+            let offset = (search_start + pos) as u64 - 56;
+
+            if offset + FOOTER_SIZE as u64 <= file_size as u64 {
                 let footer_bytes: &[u8; FOOTER_SIZE] = mmap
                     [offset as usize..(offset + FOOTER_SIZE as u64) as usize]
                     .try_into()
@@ -59,11 +66,6 @@ impl ZooReader {
                     return Ok((footer, offset));
                 }
             }
-
-            if offset <= HEADER_SIZE as u64 {
-                break;
-            }
-            offset -= 1;
         }
 
         Err(ZooError::NoValidFooter)
@@ -112,5 +114,10 @@ impl ZooReader {
 
     pub(crate) fn bytes(&self) -> &[u8] {
         &self.mmap
+    }
+
+    pub fn preload(&self) -> Result<()> {
+        self.mmap.advise(memmap2::Advice::WillNeed)?;
+        Ok(())
     }
 }

@@ -1,4 +1,3 @@
-use super::conversion::python_to_value;
 use super::value::PyValueRef;
 use crate::ZooReader;
 use crate::ZooWriter;
@@ -111,6 +110,15 @@ impl PyZooReader {
             Ok(val_ref.into_pyobject(py)?.into_any().unbind())
         })
     }
+
+    fn preload(&self) -> PyResult<()> {
+        let reader = self
+            .inner
+            .read()
+            .map_err(|_| PyRuntimeError::new_err("Poisoned lock"))?;
+        reader.preload()?;
+        Ok(())
+    }
 }
 
 #[pyclass]
@@ -139,8 +147,7 @@ py_writer_impl!({
             .as_mut()
             .ok_or_else(|| PyRuntimeError::new_err("Writer already closed"))?;
 
-        let zoo_value = python_to_value(py, &value)?;
-        let offset = writer.write_value(&zoo_value)?;
+        let offset = super::conversion::write_python_to_zoo(py, &value.into_bound(py), writer)?;
         Ok(offset)
     }
 

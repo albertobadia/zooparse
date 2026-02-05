@@ -113,6 +113,20 @@ class ZooParse:
         self._reader = ZooReader(self._path)
         return True
 
+    def preload(self) -> None:
+        """
+        Preloads the tree structure of the root if it is a BigList.
+        If it's not a BigList, it suggests the OS to load the whole file.
+        """
+        root = self.root
+        if hasattr(root, "warm_up"):
+            root.warm_up()
+        elif self._reader is not None:
+            self._reader.preload()
+        else:
+            self._reader = ZooReader(self._path)
+            self._reader.preload()
+
     def write(self, value: Any) -> int:
         writer = self._ensure_writer()
         offset = writer.write(value)

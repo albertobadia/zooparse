@@ -59,127 +59,140 @@ pub fn zoo_value_to_python(py: Python<'_>, value: ZooValue) -> PyResult<PyObject
     }
 }
 
-pub fn python_to_value(py: Python<'_>, obj: &PyObject) -> PyResult<ZooValue> {
-    if obj.is_none(py) {
-        return Ok(ZooValue::Null);
+pub fn write_python_to_zoo(
+    py: Python<'_>,
+    obj: &Bound<'_, PyAny>,
+    writer: &mut crate::ZooWriter,
+) -> PyResult<u64> {
+    write_python_to_zoo_with_depth(py, obj, writer, 0)
+}
+
+fn write_python_to_zoo_with_depth(
+    py: Python<'_>,
+    obj: &Bound<'_, PyAny>,
+    writer: &mut crate::ZooWriter,
+    depth: u8,
+) -> PyResult<u64> {
+    if depth == crate::constants::MAX_NESTING_DEPTH {
+        return Err(PyRuntimeError::new_err(format!(
+            "Max nesting depth exceeded: {}",
+            depth
+        )));
     }
 
-    let bound = obj.bind(py);
-
-    if let Ok(v) = bound.downcast::<PyValueRef>() {
-        return python_to_value(py, &v.borrow().to_python(py)?);
+    if obj.is_none() {
+        return Ok(writer.write_null());
     }
 
-    if bound.is_instance_of::<pyo3::types::PyBool>() {
-        return Ok(ZooValue::Bool(bound.extract::<bool>()?));
+    if let Ok(v) = obj.downcast::<PyValueRef>() {
+        return write_python_to_zoo_with_depth(
+            py,
+            &v.borrow().to_python(py)?.into_bound(py),
+            writer,
+            depth,
+        );
     }
 
-    if bound.is_instance_of::<pyo3::types::PyInt>() {
-        return Ok(ZooValue::I64(bound.extract::<i64>()?));
+    if let Ok(b) = obj.downcast::<pyo3::types::PyBool>() {
+        return Ok(writer.write_bool(b.extract::<bool>()?));
     }
 
-    if bound.is_instance_of::<pyo3::types::PyFloat>() {
-        return Ok(ZooValue::F64(bound.extract::<f64>()?));
+    if let Ok(i) = obj.extract::<i64>() {
+        return Ok(writer.write_i64(i));
     }
 
-    if bound.is_instance_of::<PyString>() {
-        return Ok(ZooValue::String(bound.extract::<String>()?));
+    if let Ok(f) = obj.extract::<f64>() {
+        return Ok(writer.write_f64(f));
     }
 
-    if let Ok(list) = bound.downcast::<PyList>() {
-        let items: PyResult<Vec<ZooValue>> = list
-            .iter()
-            .map(|item| python_to_value(py, &item.unbind()))
-            .collect();
-        return Ok(ZooValue::BigList(items?));
+    if let Ok(s) = obj.downcast::<PyString>() {
+        return Ok(writer.write_string(s.to_str()?)?);
     }
 
-    if let Ok(small) = bound.downcast::<PySmallArray>() {
-        let items: PyResult<Vec<ZooValue>> = small
-            .borrow()
-            .0
-            .iter()
-            .map(|item: &PyObject| python_to_value(py, item))
-            .collect();
-        return Ok(ZooValue::Array(items?));
+    if let Ok(b) = obj.downcast::<PyBytes>() {
+        return Ok(writer.write_binary(b.as_bytes())?);
     }
 
-    if let Ok(v) = bound.downcast::<PyBytes>() {
-        return Ok(ZooValue::Binary(v.as_bytes().to_vec()));
+    if let Ok(list) = obj.downcast::<PyList>() {
+        let mut builder = crate::BigListBuilder::new(1024);
+        for item in list.iter() {
+            let offset = write_python_to_zoo_with_depth(py, &item, writer, depth + 1)?;
+            builder.append(writer, offset)?;
+        }
+        return Ok(builder.finish(writer)?);
     }
 
-    if let Ok(dict) = bound.downcast::<PyDict>() {
-        let entries: PyResult<Vec<(String, ZooValue)>> = dict
-            .iter()
-            .map(|(k, v)| {
-                let key = k.extract::<String>()?;
-                let val = python_to_value(py, &v.unbind())?;
-                Ok((key, val))
-            })
-            .collect();
-        return Ok(ZooValue::Object(entries?));
+    if let Ok(dict) = obj.downcast::<PyDict>() {
+        let mut entries = Vec::new();
+        let mut keys: Vec<Bound<'_, PyString>> = Vec::new();
+        for key in dict.keys() {
+            keys.push(key.downcast_into::<PyString>()?);
+        }
+        keys.sort_by(|a, b| a.to_str().unwrap().cmp(b.to_str().unwrap()));
+
+        for key in keys {
+            let val = dict.get_item(&key)?.unwrap();
+            let key_off = writer.write_string(key.to_str()?)?;
+            let val_off = write_python_to_zoo_with_depth(py, &val, writer, depth + 1)?;
+            entries.push((key_off, val_off));
+        }
+        return Ok(writer.write_object(&entries)?);
     }
 
-    macro_rules! try_downcast_packed {
-        ($($py_type:ty => $zoo_variant:ident),* $(,)?) => {
+    if let Ok(small) = obj.downcast::<PySmallArray>() {
+        let mut offsets = Vec::new();
+        for item in small.borrow().0.iter() {
+            offsets.push(write_python_to_zoo_with_depth(
+                py,
+                item.bind(py),
+                writer,
+                depth + 1,
+            )?);
+        }
+        return Ok(writer.write_array(&offsets)?);
+    }
+
+    macro_rules! try_write_packed {
+        ($($py_type:ty => $writer_method:ident),* $(,)?) => {
             $(
-                if let Ok(v) = bound.downcast::<$py_type>() {
-                    return Ok(ZooValue::$zoo_variant(v.borrow().0.clone()));
+                if let Ok(v) = obj.downcast::<$py_type>() {
+                    return Ok(writer.$writer_method(&v.borrow().0)?);
                 }
             )*
         }
     }
 
-    try_downcast_packed!(
-        PyPackedU8 => PackedU8,
-        PyPackedU16 => PackedU16,
-        PyPackedU32 => PackedU32,
-        PyPackedU64 => PackedU64,
-        PyPackedI8 => PackedI8,
-        PyPackedI16 => PackedI16,
-        PyPackedI32 => PackedI32,
-        PyPackedI64 => PackedI64,
-        PyPackedF32 => PackedF32,
-        PyPackedF64 => PackedF64,
+    try_write_packed!(
+        PyPackedU8 => write_packed_u8,
+        PyPackedU16 => write_packed_u16,
+        PyPackedU32 => write_packed_u32,
+        PyPackedU64 => write_packed_u64,
+        PyPackedI8 => write_packed_i8,
+        PyPackedI16 => write_packed_i16,
+        PyPackedI32 => write_packed_i32,
+        PyPackedI64 => write_packed_i64,
+        PyPackedF32 => write_packed_f32,
+        PyPackedF64 => write_packed_f64,
     );
 
-    let class_name = bound.get_type().name()?;
+    let class_name = obj.get_type().name()?;
     if class_name == "CompressedValue" {
-        let value: PyObject = bound.getattr("value")?.unbind();
-        let level: i32 = bound.getattr("level")?.extract()?;
-        let min_size: usize = bound.getattr("min_size")?.extract()?;
+        let value: Bound<'_, PyAny> = obj.getattr("value")?;
+        let level: i32 = obj.getattr("level")?.extract()?;
+        let min_size: usize = obj.getattr("min_size")?.extract()?;
 
-        let inner_bound = value.bind(py);
-        if let Ok(s) = inner_bound.downcast::<PyString>() {
-            let s_str = s.to_str()?;
-            if s_str.len() >= min_size {
-                return Ok(ZooValue::CompressedString(
-                    s_str.to_string(),
-                    level,
-                    min_size,
-                ));
-            } else {
-                return Ok(ZooValue::String(s_str.to_string()));
-            }
-        } else if let Ok(b) = inner_bound.downcast::<PyBytes>() {
-            let b_bytes = b.as_bytes();
-            if b_bytes.len() >= min_size {
-                return Ok(ZooValue::CompressedBinary(
-                    b_bytes.to_vec(),
-                    level,
-                    min_size,
-                ));
-            } else {
-                return Ok(ZooValue::Binary(b_bytes.to_vec()));
-            }
+        if let Ok(s) = value.downcast::<PyString>() {
+            return Ok(writer.write_compressed_string(s.to_str()?, level, min_size)?);
+        } else if let Ok(b) = value.downcast::<PyBytes>() {
+            return Ok(writer.write_compressed_binary(b.as_bytes(), level, min_size)?);
         } else {
-            return python_to_value(py, &value);
+            return write_python_to_zoo_with_depth(py, &value, writer, depth);
         }
     }
 
     Err(PyValueError::new_err(format!(
-        "Cannot convert Python object to ZooValue: {:?}",
-        bound.get_type().name()
+        "Cannot convert Python object to Zoo: {}",
+        obj.get_type().name()?
     )))
 }
 

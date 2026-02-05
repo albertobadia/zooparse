@@ -162,6 +162,14 @@ impl ZooWriter {
     }
 
     pub fn write_value(&mut self, value: &ZooValue) -> Result<u64> {
+        self.write_value_with_depth(value, 0)
+    }
+
+    fn write_value_with_depth(&mut self, value: &ZooValue, depth: u8) -> Result<u64> {
+        if depth == crate::constants::MAX_NESTING_DEPTH {
+            return Err(ZooError::MaxNestingExceeded(depth));
+        }
+
         match value {
             ZooValue::Null => Ok(self.write_null()),
             ZooValue::Bool(v) => Ok(self.write_bool(*v)),
@@ -180,7 +188,7 @@ impl ZooWriter {
             ZooValue::Array(items) => {
                 let offsets: Vec<u64> = items
                     .iter()
-                    .map(|item| self.write_value(item))
+                    .map(|item| self.write_value_with_depth(item, depth + 1))
                     .collect::<Result<_>>()?;
                 self.write_array(&offsets)
             }
@@ -196,7 +204,7 @@ impl ZooWriter {
                     .iter()
                     .map(|(key, val)| {
                         let k_off = self.write_string(key)?;
-                        let v_off = self.write_value(val)?;
+                        let v_off = self.write_value_with_depth(val, depth + 1)?;
                         Ok((k_off, v_off))
                     })
                     .collect::<Result<_>>()?;
@@ -205,7 +213,7 @@ impl ZooWriter {
             ZooValue::BigList(items) => {
                 let offsets: Vec<u64> = items
                     .iter()
-                    .map(|item| self.write_value(item))
+                    .map(|item| self.write_value_with_depth(item, depth + 1))
                     .collect::<Result<_>>()?;
                 self.write_biglist_from_offsets(&offsets)
             }

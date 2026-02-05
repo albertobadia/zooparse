@@ -1,4 +1,3 @@
-use super::conversion::python_to_value;
 use super::io::PyZooWriter;
 use crate::BigListBuilder;
 use pyo3::exceptions::PyRuntimeError;
@@ -24,13 +23,13 @@ impl PyBigList {
             .as_mut()
             .ok_or_else(|| PyRuntimeError::new_err("BigList already finished"))?;
 
-        let zoo_value = python_to_value(py, &item)?;
         let inner_writer = writer
             .inner
             .as_mut()
             .ok_or_else(|| PyRuntimeError::new_err("Writer closed"))?;
 
-        let offset = inner_writer.write_value(&zoo_value)?;
+        let offset =
+            super::conversion::write_python_to_zoo(py, &item.into_bound(py), inner_writer)?;
 
         Ok(builder.append(inner_writer, offset)?)
     }
