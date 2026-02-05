@@ -64,13 +64,12 @@ impl PyZooReader {
 
     #[getter]
     fn root(&self) -> PyResult<PyObject> {
-        let root_ref = self.inner.root();
-        let offset = root_ref.offset();
+        let root_off = self.inner.root().offset();
 
         Python::with_gil(|py| {
             let val_ref = PyValueRef {
                 reader: self.inner.clone(),
-                offset,
+                offset: root_off,
             };
             Ok(val_ref.into_pyobject(py)?.into_any().unbind())
         })
@@ -93,6 +92,23 @@ impl PyZooReader {
     fn preload(&self) -> PyResult<()> {
         self.inner.preload()?;
         Ok(())
+    }
+
+    fn refresh(&self) -> PyResult<Option<Py<PyZooReader>>> {
+        let path = self.inner.path();
+        let new_reader = ZooReader::open(path)?;
+
+        if new_reader.transaction_id() > self.inner.transaction_id() {
+            let py_reader = PyZooReader {
+                inner: Arc::new(new_reader),
+            };
+            Python::with_gil(|py| {
+                let py_obj: Py<PyZooReader> = py_reader.into_pyobject(py)?.unbind();
+                Ok(Some(py_obj))
+            })
+        } else {
+            Ok(None)
+        }
     }
 }
 

@@ -1,11 +1,7 @@
 use std::fs::File;
-use std::path::Path;
-
-use std::sync::Mutex;
+use std::path::{Path, PathBuf};
 
 use memmap2::Mmap;
-
-use crate::io::TinyCache;
 
 use crate::constants::{FOOTER_SIZE, HEADER_SIZE};
 use crate::error::{Result, ZooError};
@@ -13,17 +9,17 @@ use crate::io::ValueRef;
 use crate::types::{FileFooter, FileHeader};
 
 pub struct ZooReader {
-    file: File,
+    path: PathBuf,
     mmap: Mmap,
     header: FileHeader,
     footer: FileFooter,
     footer_offset: u64,
-    pub(crate) node_cache: [Mutex<TinyCache<(u64, u64), u64, 256>>; 16],
 }
 
 impl ZooReader {
     pub fn open<P: AsRef<Path>>(path: P) -> Result<Self> {
-        let file = File::open(path)?;
+        let path = path.as_ref().to_path_buf();
+        let file = File::open(&path)?;
         let mmap = unsafe { Mmap::map(&file)? };
 
         if mmap.len() < HEADER_SIZE + FOOTER_SIZE {
@@ -36,13 +32,16 @@ impl ZooReader {
         let (footer, footer_offset) = crate::io::find_footer_in_bytes(&mmap)?;
 
         Ok(Self {
-            file,
+            path,
             mmap,
             header,
             footer,
             footer_offset,
-            node_cache: Default::default(),
         })
+    }
+
+    pub fn path(&self) -> &Path {
+        &self.path
     }
 
     pub fn header(&self) -> &FileHeader {
@@ -59,26 +58,6 @@ impl ZooReader {
 
     pub fn root(&self) -> ValueRef<'_> {
         ValueRef::new(self, self.footer.root_offset)
-    }
-
-    pub fn refresh(&mut self) -> Result<bool> {
-        let old_tx = self.footer.transaction_id;
-
-        let current_file_size = self.file.metadata()?.len();
-
-        if current_file_size > self.mmap.len() as u64 {
-            self.mmap = unsafe { Mmap::map(&self.file)? };
-        }
-
-        let (footer, footer_offset) = crate::io::find_footer_in_bytes(&self.mmap)?;
-
-        if footer.transaction_id > old_tx {
-            self.footer = footer;
-            self.footer_offset = footer_offset;
-            Ok(true)
-        } else {
-            Ok(false)
-        }
     }
 
     pub fn has_trailing_garbage(&self) -> bool {

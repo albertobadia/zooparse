@@ -60,62 +60,8 @@ impl<'a> ValueRef<'a> {
             remaining_idx %= items_per_branch;
             items_per_branch /= page_size as u64;
 
-            let parent_off = curr_off;
-
-            // Check cache first
-            let shard_idx = ((parent_off ^ child_idx) as usize) % 16;
-            let cached_child_off = {
-                let cache = self.reader.node_cache[shard_idx].lock().unwrap();
-                cache.get(&(parent_off, child_idx))
-            };
-
-            if let Some(child_off) = cached_child_off {
-                curr_off = child_off;
-            } else {
-                let next_item_ref_off = parent_off + 16 + (child_idx * 8);
-
-                // Prefetch logic...
-                #[cfg(target_arch = "x86_64")]
-                unsafe {
-                    use core::arch::x86_64::{_MM_HINT_T0, _mm_prefetch};
-                    _mm_prefetch(
-                        self.reader.bytes().as_ptr().add(next_item_ref_off as usize) as *const i8,
-                        _MM_HINT_T0,
-                    );
-                }
-                #[cfg(target_arch = "aarch64")]
-                unsafe {
-                    core::arch::asm!(
-                        "prfm pldl1keep, [{}]",
-                        in(reg) self.reader.bytes().as_ptr().add(next_item_ref_off as usize),
-                        options(readonly, nostack, preserves_flags)
-                    );
-                }
-
-                curr_off = self.read_u64_at(next_item_ref_off)?;
-
-                // Prefetch logic...
-                #[cfg(target_arch = "x86_64")]
-                unsafe {
-                    use core::arch::x86_64::{_MM_HINT_T0, _mm_prefetch};
-                    _mm_prefetch(
-                        self.reader.bytes().as_ptr().add(curr_off as usize) as *const i8,
-                        _MM_HINT_T0,
-                    );
-                }
-                #[cfg(target_arch = "aarch64")]
-                unsafe {
-                    core::arch::asm!(
-                        "prfm pldl1keep, [{}]",
-                        in(reg) self.reader.bytes().as_ptr().add(curr_off as usize),
-                        options(readonly, nostack, preserves_flags)
-                    );
-                }
-
-                // Update cache
-                let mut cache = self.reader.node_cache[shard_idx].lock().unwrap();
-                cache.put((parent_off, child_idx), curr_off);
-            }
+            let next_item_ref_off = curr_off + 16 + (child_idx * 8);
+            curr_off = self.read_u64_at(next_item_ref_off)?;
         }
 
         let leaf_ref = ValueRef::new(self.reader, curr_off);
