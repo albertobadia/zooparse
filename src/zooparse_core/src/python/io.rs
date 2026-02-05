@@ -5,7 +5,7 @@ use crate::error::ZooError;
 use pyo3::exceptions::{PyIOError, PyRuntimeError, PyValueError};
 use pyo3::prelude::*;
 use std::path::PathBuf;
-use std::sync::{Arc, RwLock};
+use std::sync::Arc;
 
 macro_rules! py_writer_impl {
     ({ $($manual:item)* } ; { $($method:ident, $ty:ty),* $(,)? }) => {
@@ -44,7 +44,7 @@ impl From<ZooError> for PyErr {
 
 #[pyclass]
 pub struct PyZooReader {
-    pub(crate) inner: Arc<RwLock<ZooReader>>,
+    pub(crate) inner: Arc<ZooReader>,
 }
 
 #[pymethods]
@@ -53,28 +53,19 @@ impl PyZooReader {
     fn new(path: &str) -> PyResult<Self> {
         let reader = ZooReader::open(path)?;
         Ok(Self {
-            inner: Arc::new(RwLock::new(reader)),
+            inner: Arc::new(reader),
         })
     }
 
     #[getter]
     fn transaction_id(&self) -> PyResult<u64> {
-        let reader = self
-            .inner
-            .read()
-            .map_err(|_| PyRuntimeError::new_err("Poisoned lock"))?;
-        Ok(reader.transaction_id())
+        Ok(self.inner.transaction_id())
     }
 
     #[getter]
     fn root(&self) -> PyResult<PyObject> {
-        let reader = self
-            .inner
-            .read()
-            .map_err(|_| PyRuntimeError::new_err("Poisoned lock"))?;
-        let root_ref = reader.root();
+        let root_ref = self.inner.root();
         let offset = root_ref.offset();
-        drop(reader);
 
         Python::with_gil(|py| {
             let val_ref = PyValueRef {
@@ -85,20 +76,8 @@ impl PyZooReader {
         })
     }
 
-    fn refresh(&mut self) -> PyResult<bool> {
-        let mut reader = self
-            .inner
-            .write()
-            .map_err(|_| PyRuntimeError::new_err("Poisoned lock"))?;
-        Ok(reader.refresh()?)
-    }
-
     fn has_trailing_garbage(&self) -> PyResult<bool> {
-        let reader = self
-            .inner
-            .read()
-            .map_err(|_| PyRuntimeError::new_err("Poisoned lock"))?;
-        Ok(reader.has_trailing_garbage())
+        Ok(self.inner.has_trailing_garbage())
     }
 
     fn get_value_at(&self, offset: u64) -> PyResult<PyObject> {
@@ -112,11 +91,7 @@ impl PyZooReader {
     }
 
     fn preload(&self) -> PyResult<()> {
-        let reader = self
-            .inner
-            .read()
-            .map_err(|_| PyRuntimeError::new_err("Poisoned lock"))?;
-        reader.preload()?;
+        self.inner.preload()?;
         Ok(())
     }
 }

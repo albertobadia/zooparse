@@ -23,6 +23,10 @@ impl ZooWriter {
         if offsets.len() as u64 > MAX_ARRAY_COUNT {
             return Err(ZooError::CountExceedsLimit(offsets.len() as u64));
         }
+        // Calculate space: tag(1) + padding(7) + len(8) + offsets * 8
+        let total_needed = 1 + 7 + 8 + offsets.len() * 8;
+        self.reserve_space(total_needed)?;
+
         let offset = self.prepare_tagged_write(ZooType::Array, 7);
         self.buffer.extend((offsets.len() as u64).to_le_bytes());
         for &item_offset in offsets {
@@ -62,6 +66,10 @@ impl ZooWriter {
         if entries.len() as u64 > MAX_OBJECT_COUNT {
             return Err(ZooError::CountExceedsLimit(entries.len() as u64));
         }
+        // Calculate space: tag(1) + padding(7) + len(8) + entries * 16
+        let total_needed = 1 + 7 + 8 + entries.len() * 16;
+        self.reserve_space(total_needed)?;
+
         let offset = self.prepare_tagged_write(ZooType::Object, 7);
         self.buffer.extend((entries.len() as u64).to_le_bytes());
         for &(key_offset, val_offset) in entries {
@@ -122,6 +130,10 @@ impl ZooWriter {
         let compressed =
             zstd::encode_all(bytes, level).map_err(|e| ZooError::Io(std::io::Error::other(e)))?;
 
+        // Calculate space: tag(1) + padding(7) + orig_len(8) + comp_len(8) + compressed_data
+        let total_needed = 1 + 7 + 8 + 8 + compressed.len();
+        self.reserve_space(total_needed)?;
+
         let offset = self.prepare_tagged_write(ZooType::CompressedString, 7);
         self.buffer.extend((bytes.len() as u64).to_le_bytes());
         self.buffer.extend((compressed.len() as u64).to_le_bytes());
@@ -141,6 +153,10 @@ impl ZooWriter {
         let compressed =
             zstd::encode_all(value, level).map_err(|e| ZooError::Io(std::io::Error::other(e)))?;
 
+        // Calculate space: tag(1) + padding(7) + orig_len(8) + comp_len(8) + compressed_data
+        let total_needed = 1 + 7 + 8 + 8 + compressed.len();
+        self.reserve_space(total_needed)?;
+
         let offset = self.prepare_tagged_write(ZooType::CompressedBinary, 7);
         self.buffer.extend((value.len() as u64).to_le_bytes());
         self.buffer.extend((compressed.len() as u64).to_le_bytes());
@@ -155,6 +171,10 @@ impl ZooWriter {
         if count as u64 > MAX_PACKED_COUNT {
             return Err(ZooError::CountExceedsLimit(count as u64));
         }
+        // Reserve minimum space: tag(1) + padding(7) + count(8)
+        // Actual data will be written by write_values callback
+        self.reserve_space(16)?;
+
         let offset = self.prepare_tagged_write(tag, 7);
         self.buffer.extend((count as u64).to_le_bytes());
         write_values(&mut self.buffer);

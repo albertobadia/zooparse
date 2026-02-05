@@ -50,6 +50,7 @@ impl ZooWriter {
     }
 
     pub fn write_string(&mut self, value: &str) -> Result<u64> {
+        // Check cache first
         if let Some(&offset) = self.string_cache.get(value) {
             return Ok(offset);
         }
@@ -58,13 +59,18 @@ impl ZooWriter {
         if bytes.len() as u64 > MAX_STRING_LENGTH {
             return Err(ZooError::LengthExceedsLimit(bytes.len() as u64));
         }
+
+        // Calculate total space needed: tag(1) + padding(7) + len(8) + data
+        let total_needed = 1 + 7 + 8 + bytes.len();
+        self.reserve_space(total_needed)?;
+
         let offset = self.prepare_tagged_write(ZooType::String, 7);
         self.buffer.extend((bytes.len() as u64).to_le_bytes());
         self.buffer.extend_from_slice(bytes);
 
-        // Cache short to medium strings to reduce file size without excessive memory usage.
+        // Cache short to medium strings using LRU cache with bounded memory.
         if bytes.len() <= 1024 {
-            self.string_cache.insert(value.to_string(), offset);
+            self.string_cache.put(value.to_string(), offset);
         }
 
         Ok(offset)
@@ -74,6 +80,11 @@ impl ZooWriter {
         if value.len() as u64 > MAX_BINARY_LENGTH {
             return Err(ZooError::LengthExceedsLimit(value.len() as u64));
         }
+
+        // Calculate total space needed: tag(1) + padding(7) + len(8) + data
+        let total_needed = 1 + 7 + 8 + value.len();
+        self.reserve_space(total_needed)?;
+
         let offset = self.prepare_tagged_write(ZooType::Binary, 7);
         self.buffer.extend((value.len() as u64).to_le_bytes());
         self.buffer.extend_from_slice(value);

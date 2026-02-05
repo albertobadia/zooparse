@@ -3,7 +3,7 @@ use crate::{ValueRef, ZooError, ZooReader, ZooType};
 use pyo3::exceptions::{PyIndexError, PyKeyError, PyRuntimeError};
 use pyo3::prelude::*;
 use pyo3::types::{PyAny, PyDict, PyList, PySlice};
-use std::sync::{Arc, RwLock};
+use std::sync::Arc;
 
 pub(crate) mod types;
 
@@ -14,7 +14,7 @@ pub use self::types::{
 
 #[pyclass]
 pub struct PyValueRef {
-    pub(crate) reader: Arc<RwLock<ZooReader>>,
+    pub(crate) reader: Arc<ZooReader>,
     pub(crate) offset: u64,
 }
 impl PyValueRef {
@@ -23,11 +23,7 @@ impl PyValueRef {
         py: Python<'_>,
         tag: Option<ZooType>,
     ) -> PyResult<PyObject> {
-        let reader = self
-            .reader
-            .read()
-            .map_err(|_| PyRuntimeError::new_err("Poisoned lock"))?;
-        let value_ref = ValueRef::new(&reader, self.offset);
+        let value_ref = ValueRef::new(&self.reader, self.offset);
         let zoo_value = if let Some(t) = tag {
             value_ref.convert_with_depth_tagged(0, t)?
         } else {
@@ -40,11 +36,7 @@ impl PyValueRef {
 #[pymethods]
 impl PyValueRef {
     fn __repr__(&self, py: Python<'_>) -> PyResult<String> {
-        let reader = self
-            .reader
-            .read()
-            .map_err(|_| PyRuntimeError::new_err("Poisoned lock"))?;
-        let value_ref = ValueRef::new(&reader, self.offset);
+        let value_ref = ValueRef::new(&self.reader, self.offset);
         let tag = value_ref.tag()?;
 
         match tag {
@@ -67,11 +59,7 @@ impl PyValueRef {
     }
 
     fn __str__(&self, py: Python<'_>) -> PyResult<String> {
-        let reader = self
-            .reader
-            .read()
-            .map_err(|_| PyRuntimeError::new_err("Poisoned lock"))?;
-        let value_ref = ValueRef::new(&reader, self.offset);
+        let value_ref = ValueRef::new(&self.reader, self.offset);
         let tag = value_ref.tag()?;
 
         match tag {
@@ -95,11 +83,7 @@ impl PyValueRef {
     }
 
     fn __bool__(&self, py: Python<'_>) -> PyResult<bool> {
-        let reader = self
-            .reader
-            .read()
-            .map_err(|_| PyRuntimeError::new_err("Poisoned lock"))?;
-        let value_ref = ValueRef::new(&reader, self.offset);
+        let value_ref = ValueRef::new(&self.reader, self.offset);
         let tag = value_ref.tag()?;
 
         match tag {
@@ -144,11 +128,7 @@ impl PyValueRef {
     }
 
     fn __getitem__(&self, key: &Bound<'_, PyAny>, py: Python<'_>) -> PyResult<PyObject> {
-        let reader = self
-            .reader
-            .read()
-            .map_err(|_| PyRuntimeError::new_err("Poisoned lock"))?;
-        let value_ref = ValueRef::new(&reader, self.offset);
+        let value_ref = ValueRef::new(&self.reader, self.offset);
         let tag = value_ref.tag()?;
 
         if let Ok(slice) = key.downcast::<PySlice>() {
@@ -248,11 +228,7 @@ impl PyValueRef {
     }
 
     pub fn get_value_ref(&self, key: String) -> PyResult<PyObject> {
-        let reader = self
-            .reader
-            .read()
-            .map_err(|_| PyRuntimeError::new_err("Poisoned lock"))?;
-        let value_ref = ValueRef::new(&reader, self.offset);
+        let value_ref = ValueRef::new(&self.reader, self.offset);
         if value_ref.tag()? != ZooType::Object {
             return Err(PyRuntimeError::new_err("Value is not an Object"));
         }
@@ -271,11 +247,7 @@ impl PyValueRef {
 
     #[pyo3(signature = (key, default=None))]
     fn get(&self, key: String, default: Option<PyObject>, py: Python<'_>) -> PyResult<PyObject> {
-        let reader = self
-            .reader
-            .read()
-            .map_err(|_| PyRuntimeError::new_err("Poisoned lock"))?;
-        let value_ref = ValueRef::new(&reader, self.offset);
+        let value_ref = ValueRef::new(&self.reader, self.offset);
         if value_ref.tag()? != ZooType::Object {
             return Err(PyRuntimeError::new_err("Value is not an Object"));
         }
@@ -287,11 +259,7 @@ impl PyValueRef {
     }
 
     fn items(&self, py: Python<'_>) -> PyResult<PyObject> {
-        let reader = self
-            .reader
-            .read()
-            .map_err(|_| PyRuntimeError::new_err("Poisoned lock"))?;
-        let value_ref = ValueRef::new(&reader, self.offset);
+        let value_ref = ValueRef::new(&self.reader, self.offset);
         let tag = value_ref.tag()?;
         if tag != ZooType::Object {
             return Err(PyRuntimeError::new_err("Value is not an Object"));
@@ -314,11 +282,7 @@ impl PyValueRef {
     }
 
     fn values(&self, py: Python<'_>) -> PyResult<PyObject> {
-        let reader = self
-            .reader
-            .read()
-            .map_err(|_| PyRuntimeError::new_err("Poisoned lock"))?;
-        let value_ref = ValueRef::new(&reader, self.offset);
+        let value_ref = ValueRef::new(&self.reader, self.offset);
         let tag = value_ref.tag()?;
         if tag != ZooType::Object {
             return Err(PyRuntimeError::new_err("Value is not an Object"));
@@ -341,11 +305,7 @@ impl PyValueRef {
     }
 
     fn __len__(&self) -> PyResult<usize> {
-        let reader = self
-            .reader
-            .read()
-            .map_err(|_| PyRuntimeError::new_err("Poisoned lock"))?;
-        let value_ref = ValueRef::new(&reader, self.offset);
+        let value_ref = ValueRef::new(&self.reader, self.offset);
         let tag = value_ref.tag()?;
 
         match tag {
@@ -372,39 +332,23 @@ impl PyValueRef {
     }
 
     fn is_array(&self) -> PyResult<bool> {
-        let reader = self
-            .reader
-            .read()
-            .map_err(|_| PyRuntimeError::new_err("Poisoned lock"))?;
-        let value_ref = ValueRef::new(&reader, self.offset);
+        let value_ref = ValueRef::new(&self.reader, self.offset);
         let tag = value_ref.tag()?;
         Ok(tag == ZooType::Array || tag.is_packed())
     }
 
     fn is_object(&self) -> PyResult<bool> {
-        let reader = self
-            .reader
-            .read()
-            .map_err(|_| PyRuntimeError::new_err("Poisoned lock"))?;
-        let value_ref = ValueRef::new(&reader, self.offset);
+        let value_ref = ValueRef::new(&self.reader, self.offset);
         Ok(value_ref.tag()? == ZooType::Object)
     }
 
     fn is_biglist(&self) -> PyResult<bool> {
-        let reader = self
-            .reader
-            .read()
-            .map_err(|_| PyRuntimeError::new_err("Poisoned lock"))?;
-        let value_ref = ValueRef::new(&reader, self.offset);
+        let value_ref = ValueRef::new(&self.reader, self.offset);
         Ok(value_ref.tag()? == ZooType::BigList)
     }
 
     fn biglist_meta(&self) -> PyResult<PyObject> {
-        let reader = self
-            .reader
-            .read()
-            .map_err(|_| PyRuntimeError::new_err("Poisoned lock"))?;
-        let value_ref = ValueRef::new(&reader, self.offset);
+        let value_ref = ValueRef::new(&self.reader, self.offset);
         let (ps, h, l, tr) = value_ref.biglist_meta()?;
         Python::with_gil(|py| {
             let dict = PyDict::new(py);
@@ -417,21 +361,13 @@ impl PyValueRef {
     }
 
     fn biglist_get(&self, index: u64, py: Python<'_>) -> PyResult<PyObject> {
-        let reader = self
-            .reader
-            .read()
-            .map_err(|_| PyRuntimeError::new_err("Poisoned lock"))?;
-        let value_ref = ValueRef::new(&reader, self.offset);
+        let value_ref = ValueRef::new(&self.reader, self.offset);
         let item_ref = value_ref.biglist_get(index)?;
         extract_value(py, self.reader.clone(), item_ref)
     }
 
     fn warm_up(&self) -> PyResult<()> {
-        let reader = self
-            .reader
-            .read()
-            .map_err(|_| PyRuntimeError::new_err("Poisoned lock"))?;
-        let value_ref = ValueRef::new(&reader, self.offset);
+        let value_ref = ValueRef::new(&self.reader, self.offset);
         let tag = value_ref.tag()?;
         if tag == ZooType::BigList {
             value_ref.biglist_warm_up()?;
@@ -440,11 +376,7 @@ impl PyValueRef {
     }
 
     fn keys(&self, py: Python<'_>) -> PyResult<PyObject> {
-        let reader = self
-            .reader
-            .read()
-            .map_err(|_| PyRuntimeError::new_err("Poisoned lock"))?;
-        let value_ref = ValueRef::new(&reader, self.offset);
+        let value_ref = ValueRef::new(&self.reader, self.offset);
         let tag = value_ref.tag()?;
         if tag != ZooType::Object {
             return Err(PyRuntimeError::new_err("Value is not an Object"));
@@ -467,11 +399,7 @@ impl PyValueRef {
     }
 
     fn __iter__(&self, py: Python<'_>) -> PyResult<PyObject> {
-        let reader = self
-            .reader
-            .read()
-            .map_err(|_| PyRuntimeError::new_err("Poisoned lock"))?;
-        let value_ref = ValueRef::new(&reader, self.offset);
+        let value_ref = ValueRef::new(&self.reader, self.offset);
         let tag = value_ref.tag()?;
 
         match tag {
@@ -544,11 +472,7 @@ impl PyValueRef {
     }
 
     fn __eq__(&self, other: &Bound<'_, PyAny>, py: Python<'_>) -> PyResult<bool> {
-        let reader = self
-            .reader
-            .read()
-            .map_err(|_| PyRuntimeError::new_err("Poisoned lock"))?;
-        let value_ref = ValueRef::new(&reader, self.offset);
+        let value_ref = ValueRef::new(&self.reader, self.offset);
         let tag = value_ref.tag()?;
 
         if tag.is_primitive()

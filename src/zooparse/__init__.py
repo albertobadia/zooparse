@@ -108,10 +108,12 @@ class ZooParse:
         return False
 
     def refresh(self) -> bool:
-        if self._reader is not None:
-            return self._reader.refresh()
+        """Refreshes reader to see any appended data."""
+        old_tx = self.transaction_id
+        # Reopen file to get latest transactions
         self._reader = ZooReader(self._path)
-        return True
+        new_tx = self.transaction_id
+        return new_tx > old_tx
 
     def preload(self) -> None:
         """

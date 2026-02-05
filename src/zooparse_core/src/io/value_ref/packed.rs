@@ -3,6 +3,18 @@ use crate::constants::MAX_ALLOCATION_SIZE;
 use crate::error::{Result, ZooError};
 use crate::types::{ZooType, ZooValue};
 
+/// Safely converts a byte slice to a fixed-size array.
+/// Returns an error if the slice has incorrect length.
+fn slice_to_array<const N: usize>(bytes: &[u8]) -> Result<[u8; N]> {
+    bytes.try_into().map_err(|_| {
+        ZooError::Io(std::io::Error::other(format!(
+            "Expected {} bytes, got {}",
+            N,
+            bytes.len()
+        )))
+    })
+}
+
 impl<'a> ValueRef<'a> {
     pub fn packed_len(&self) -> Result<usize> {
         let tag = self.tag()?;
@@ -32,27 +44,27 @@ impl<'a> ValueRef<'a> {
                 if off + 2 > bytes.len() {
                     return Err(ZooError::OutOfBounds(off + 2, bytes.len()));
                 }
-                Ok(ZooValue::U16(u16::from_le_bytes(
-                    bytes[off..off + 2].try_into().unwrap(),
-                )))
+                Ok(ZooValue::U16(u16::from_le_bytes(slice_to_array(
+                    &bytes[off..off + 2],
+                )?)))
             }
             ZooType::PackedU32 => {
                 let off = start + index * 4;
                 if off + 4 > bytes.len() {
                     return Err(ZooError::OutOfBounds(off + 4, bytes.len()));
                 }
-                Ok(ZooValue::U32(u32::from_le_bytes(
-                    bytes[off..off + 4].try_into().unwrap(),
-                )))
+                Ok(ZooValue::U32(u32::from_le_bytes(slice_to_array(
+                    &bytes[off..off + 4],
+                )?)))
             }
             ZooType::PackedU64 => {
                 let off = start + index * 8;
                 if off + 8 > bytes.len() {
                     return Err(ZooError::OutOfBounds(off + 8, bytes.len()));
                 }
-                Ok(ZooValue::U64(u64::from_le_bytes(
-                    bytes[off..off + 8].try_into().unwrap(),
-                )))
+                Ok(ZooValue::U64(u64::from_le_bytes(slice_to_array(
+                    &bytes[off..off + 8],
+                )?)))
             }
             ZooType::PackedI8 => Ok(ZooValue::I8(bytes[start + index] as i8)),
             ZooType::PackedI16 => {
@@ -60,45 +72,45 @@ impl<'a> ValueRef<'a> {
                 if off + 2 > bytes.len() {
                     return Err(ZooError::OutOfBounds(off + 2, bytes.len()));
                 }
-                Ok(ZooValue::I16(i16::from_le_bytes(
-                    bytes[off..off + 2].try_into().unwrap(),
-                )))
+                Ok(ZooValue::I16(i16::from_le_bytes(slice_to_array(
+                    &bytes[off..off + 2],
+                )?)))
             }
             ZooType::PackedI32 => {
                 let off = start + index * 4;
                 if off + 4 > bytes.len() {
                     return Err(ZooError::OutOfBounds(off + 4, bytes.len()));
                 }
-                Ok(ZooValue::I32(i32::from_le_bytes(
-                    bytes[off..off + 4].try_into().unwrap(),
-                )))
+                Ok(ZooValue::I32(i32::from_le_bytes(slice_to_array(
+                    &bytes[off..off + 4],
+                )?)))
             }
             ZooType::PackedI64 => {
                 let off = start + index * 8;
                 if off + 8 > bytes.len() {
                     return Err(ZooError::OutOfBounds(off + 8, bytes.len()));
                 }
-                Ok(ZooValue::I64(i64::from_le_bytes(
-                    bytes[off..off + 8].try_into().unwrap(),
-                )))
+                Ok(ZooValue::I64(i64::from_le_bytes(slice_to_array(
+                    &bytes[off..off + 8],
+                )?)))
             }
             ZooType::PackedF32 => {
                 let off = start + index * 4;
                 if off + 4 > bytes.len() {
                     return Err(ZooError::OutOfBounds(off + 4, bytes.len()));
                 }
-                Ok(ZooValue::F32(f32::from_le_bytes(
-                    bytes[off..off + 4].try_into().unwrap(),
-                )))
+                Ok(ZooValue::F32(f32::from_le_bytes(slice_to_array(
+                    &bytes[off..off + 4],
+                )?)))
             }
             ZooType::PackedF64 => {
                 let off = start + index * 8;
                 if off + 8 > bytes.len() {
                     return Err(ZooError::OutOfBounds(off + 8, bytes.len()));
                 }
-                Ok(ZooValue::F64(f64::from_le_bytes(
-                    bytes[off..off + 8].try_into().unwrap(),
-                )))
+                Ok(ZooValue::F64(f64::from_le_bytes(slice_to_array(
+                    &bytes[off..off + 8],
+                )?)))
             }
             _ => Err(ZooError::InvalidTag(tag as u8)),
         }
@@ -129,23 +141,25 @@ impl<'a> ValueRef<'a> {
         for i in 0..count {
             let offset = start + (i * item_size);
             let chunk = &bytes[offset..offset + item_size];
-            result.push(T::from_le_bytes(chunk));
+            result.push(T::from_le_bytes(chunk)?);
         }
         Ok(result)
     }
 }
 
 pub(crate) trait ByteConvertible {
-    fn from_le_bytes(bytes: &[u8]) -> Self;
+    fn from_le_bytes(bytes: &[u8]) -> Result<Self>
+    where
+        Self: Sized;
 }
 
 macro_rules! impl_byte_convertible {
     ($($t:ty),*) => {
         $(
             impl ByteConvertible for $t {
-                fn from_le_bytes(bytes: &[u8]) -> Self {
-                    let array = bytes.try_into().unwrap();
-                    <$t>::from_le_bytes(array)
+                fn from_le_bytes(bytes: &[u8]) -> Result<Self> {
+                    let array = slice_to_array(bytes)?;
+                    Ok(<$t>::from_le_bytes(array))
                 }
             }
         )*

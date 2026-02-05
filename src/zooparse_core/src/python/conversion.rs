@@ -9,7 +9,7 @@ use crate::ZooValue;
 use pyo3::exceptions::{PyRuntimeError, PyValueError};
 use pyo3::prelude::*;
 use pyo3::types::{PyBytes, PyDict, PyList, PyString};
-use std::sync::{Arc, RwLock};
+use std::sync::Arc;
 
 pub fn zoo_value_to_python(py: Python<'_>, value: ZooValue) -> PyResult<PyObject> {
     match value {
@@ -286,7 +286,7 @@ pub(crate) fn direct_value_ref_to_python(
 
 pub fn extract_value(
     py: Python<'_>,
-    reader_handle: Arc<RwLock<ZooReader>>,
+    reader_handle: Arc<ZooReader>,
     value_ref: ValueRef<'_>,
 ) -> PyResult<PyObject> {
     let tag = value_ref.tag()?;
@@ -295,7 +295,7 @@ pub fn extract_value(
 
 pub(crate) fn extract_value_with_tag(
     py: Python<'_>,
-    reader_handle: Arc<RwLock<ZooReader>>,
+    reader_handle: Arc<ZooReader>,
     value_ref: ValueRef<'_>,
     tag: ZooType,
 ) -> PyResult<PyObject> {

@@ -3,7 +3,7 @@ use crate::{ValueRef, ZooReader, ZooType};
 use pyo3::exceptions::PyRuntimeError;
 use pyo3::prelude::*;
 use pyo3::types::PyString;
-use std::sync::{Arc, RwLock};
+use std::sync::Arc;
 
 #[derive(Clone, Copy, PartialEq)]
 pub enum IterType {
@@ -14,7 +14,7 @@ pub enum IterType {
 
 #[pyclass]
 pub struct PyValueRefIter {
-    pub(crate) reader: Arc<RwLock<ZooReader>>,
+    pub(crate) reader: Arc<ZooReader>,
     pub(crate) offset: u64,
     pub(crate) index: u64,
     pub(crate) length: u64,
@@ -31,11 +31,7 @@ impl PyValueRefIter {
             return Ok(None);
         }
 
-        let reader = self
-            .reader
-            .read()
-            .map_err(|_| PyRuntimeError::new_err("Poisoned lock"))?;
-        let value_ref = ValueRef::new(&reader, self.offset);
+        let value_ref = ValueRef::new(&self.reader, self.offset);
 
         let item = match self.tag {
             ZooType::Array => {
@@ -75,7 +71,7 @@ impl PyValueRefIter {
 
                 let leaf_off = self.biglist_leaf_off.unwrap();
                 let idx_in_leaf = (self.index - self.biglist_leaf_start_idx) as usize;
-                let leaf_ref = ValueRef::new(&reader, leaf_off);
+                let leaf_ref = ValueRef::new(&self.reader, leaf_off);
 
                 let leaf_len = leaf_ref.array_len_unchecked();
                 if idx_in_leaf >= leaf_len {
@@ -85,7 +81,7 @@ impl PyValueRefIter {
                 }
 
                 let item_off = leaf_ref.read_u64_at(leaf_off + 16 + (idx_in_leaf as u64 * 8))?;
-                let item_ref = ValueRef::new(&reader, item_off);
+                let item_ref = ValueRef::new(&self.reader, item_off);
                 extract_value(py, self.reader.clone(), item_ref)?
             }
             ZooType::Object => match self.iter_type {

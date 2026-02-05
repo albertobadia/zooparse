@@ -10,10 +10,31 @@ impl<'a> ValueRef<'a> {
         }
         let bytes = self.reader.bytes();
         let off = self.offset as usize;
-        let page_size = u32::from_le_bytes(bytes[off + 8..off + 12].try_into().unwrap());
+
+        // Check bounds before accessing
+        if off + 32 > bytes.len() {
+            return Err(ZooError::OffsetOutOfBounds(
+                (off + 32) as u64,
+                bytes.len() as u64,
+            ));
+        }
+
+        let page_size = u32::from_le_bytes(
+            bytes[off + 8..off + 12]
+                .try_into()
+                .map_err(|_| ZooError::Io(std::io::Error::other("Invalid page_size bytes")))?,
+        );
         let height = bytes[off + 12];
-        let length = u64::from_le_bytes(bytes[off + 16..off + 24].try_into().unwrap());
-        let tree_root = u64::from_le_bytes(bytes[off + 24..off + 32].try_into().unwrap());
+        let length = u64::from_le_bytes(
+            bytes[off + 16..off + 24]
+                .try_into()
+                .map_err(|_| ZooError::Io(std::io::Error::other("Invalid length bytes")))?,
+        );
+        let tree_root = u64::from_le_bytes(
+            bytes[off + 24..off + 32]
+                .try_into()
+                .map_err(|_| ZooError::Io(std::io::Error::other("Invalid tree_root bytes")))?,
+        );
         Ok((page_size, height, length, tree_root))
     }
 

@@ -32,12 +32,37 @@ def split_list(alist, n):
     return [alist[i * k + min(i, m) : (i + 1) * k + min(i + 1, m)] for i in range(n)]
 
 
-def run_benchmark(path, num_workers, total_samples, max_index):
-    print(f"\n--- Probando con {num_workers} Workers ---")
+def generate_indices_pattern(pattern, total_samples, max_index):
+    """Genera índices según el patrón especificado."""
+    if pattern == "random":
+        return [random.randint(0, max_index - 1) for _ in range(total_samples)]
+    elif pattern == "sequential":
+        return list(range(total_samples))
+    elif pattern == "chunked":
+        chunk_size = max(1000, total_samples // 10)
+        indices = []
+        for start in range(0, total_samples, chunk_size):
+            chunk = list(range(start, min(start + chunk_size, total_samples)))
+            random.shuffle(chunk)
+            indices.extend(chunk)
+        return indices
+    else:
+        raise ValueError(f"Patrón desconocido: {pattern}")
 
-    # Generar índices aleatorios sin numpy
-    indices = [random.randint(0, max_index - 1) for _ in range(total_samples)]
+
+def run_benchmark(path, num_workers, total_samples, max_index, pattern="random"):
+    print(f"\n--- Probando con {num_workers} Workers (Patrón: {pattern}) ---")
+
+    # Generar índices según patrón
+    indices = generate_indices_pattern(pattern, total_samples, max_index)
     chunks = split_list(indices, num_workers)
+    print(f"Patrón de acceso: {pattern}")
+    if pattern == "sequential":
+        print("⚡ Acceso secuencial (cache-friendly)")
+    elif pattern == "chunked":
+        print("📦 Acceso semi-secuencial (chunks localizados)")
+    else:
+        print("🎲 Acceso aleatorio (caso worst-case)")
 
     results_queue = mp.Queue()
     processes = []
@@ -88,12 +113,23 @@ if __name__ == "__main__":
 
     TOTAL_SAMPLES = 200_000
 
-    # Probamos con 1 worker (Basal)
-    run_benchmark(PATH, 1, TOTAL_SAMPLES, MAX_INDEX)
+    print(f"\n{'=' * 60}")
+    print("📊 COMPARACIÓN DE PATRONES DE ACCESO")
+    print(f"{'=' * 60}")
 
-    # Probamos con 4 workers
-    run_benchmark(PATH, 4, TOTAL_SAMPLES, MAX_INDEX)
+    patterns = ["random", "sequential", "chunked"]
 
-    # Probamos con el máximo de CPUs
-    cpus = mp.cpu_count()
-    run_benchmark(PATH, cpus, TOTAL_SAMPLES, MAX_INDEX)
+    for pattern in patterns:
+        print(f"\n{'-' * 40}")
+        print(f"Patrón: {pattern.upper()}")
+        print(f"{'-' * 40}")
+
+        # Probamos con 1 worker (Basal)
+        run_benchmark(PATH, 1, TOTAL_SAMPLES, MAX_INDEX, pattern)
+
+        # Probamos con 4 workers
+        run_benchmark(PATH, 4, TOTAL_SAMPLES, MAX_INDEX, pattern)
+
+        # Probamos con el máximo de CPUs
+        cpus = mp.cpu_count()
+        run_benchmark(PATH, cpus, TOTAL_SAMPLES, MAX_INDEX, pattern)

@@ -1,10 +1,11 @@
-use std::collections::HashMap;
+use lru::LruCache;
 use std::fs::{File, OpenOptions};
 use std::io::{Seek, SeekFrom, Write};
+use std::num::NonZeroUsize;
 use std::path::Path;
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use crate::constants::{FOOTER_SIZE, HEADER_SIZE};
+use crate::constants::{FOOTER_SIZE, HEADER_SIZE, MAX_BUFFER_SIZE, MAX_STRING_CACHE_ENTRIES};
 use crate::error::{Result, ZooError};
 use crate::types::{FileFooter, FileHeader, ZooType};
 
@@ -17,7 +18,7 @@ pub struct ZooWriter {
     pub(crate) base_offset: u64,
     pub(crate) previous_footer_offset: u64,
     pub(crate) transaction_id: u64,
-    pub(crate) string_cache: HashMap<String, u64>,
+    pub(crate) string_cache: LruCache<String, u64>,
 }
 
 impl ZooWriter {
@@ -44,7 +45,7 @@ impl ZooWriter {
             base_offset: HEADER_SIZE as u64,
             previous_footer_offset: 0,
             transaction_id: 0,
-            string_cache: HashMap::new(),
+            string_cache: LruCache::new(NonZeroUsize::new(MAX_STRING_CACHE_ENTRIES).unwrap()),
         };
 
         writer.file.write_all(&header_bytes)?;
@@ -78,7 +79,7 @@ impl ZooWriter {
             base_offset: file_size,
             previous_footer_offset,
             transaction_id,
-            string_cache: HashMap::new(),
+            string_cache: LruCache::new(NonZeroUsize::new(MAX_STRING_CACHE_ENTRIES).unwrap()),
         })
     }
 
@@ -126,5 +127,15 @@ impl ZooWriter {
             self.buffer.extend(std::iter::repeat_n(0u8, padding));
         }
         offset
+    }
+
+    /// Reserves space for writing large data and flushes buffer if needed.
+    /// Returns the starting offset where data should be written.
+    pub(crate) fn reserve_space(&mut self, needed: usize) -> Result<u64> {
+        // If the data won't fit in current buffer, flush first
+        if self.buffer.len() + needed > MAX_BUFFER_SIZE {
+            self.flush()?;
+        }
+        Ok(self.current_offset())
     }
 }

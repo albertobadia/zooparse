@@ -38,7 +38,11 @@ impl<'a> ValueRef<'a> {
         if off + 8 > bytes.len() {
             return Err(ZooError::OffsetOutOfBounds(offset, bytes.len() as u64));
         }
-        Ok(u64::from_le_bytes(bytes[off..off + 8].try_into().unwrap()))
+        let slice = &bytes[off..off + 8];
+        let array: [u8; 8] = slice
+            .try_into()
+            .map_err(|_| ZooError::Io(std::io::Error::other("Failed to convert slice to array")))?;
+        Ok(u64::from_le_bytes(array))
     }
 
     pub fn to_value(&self) -> Result<ZooValue> {
