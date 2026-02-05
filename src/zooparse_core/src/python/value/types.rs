@@ -3,6 +3,8 @@ use crate::{ValueRef, ZooReader, ZooType};
 use pyo3::exceptions::PyRuntimeError;
 use pyo3::prelude::*;
 use pyo3::types::PyString;
+use std::ffi::CString;
+use std::os::raw::{c_char, c_int, c_void};
 use std::sync::Arc;
 
 #[derive(Clone, Copy, PartialEq)]
@@ -16,12 +18,12 @@ pub enum IterType {
 pub struct PyValueRefIter {
     pub(crate) reader: Arc<ZooReader>,
     pub(crate) offset: u64,
-    pub(crate) index: u64,
+    pub(crate) index: u64, // local index 0..length
     pub(crate) length: u64,
+    pub(crate) start: u64,
+    pub(crate) step: i64,
     pub(crate) tag: ZooType,
     pub(crate) iter_type: IterType,
-    pub(crate) biglist_leaf_off: Option<u64>,
-    pub(crate) biglist_leaf_start_idx: u64,
 }
 
 #[pymethods]
@@ -31,77 +33,36 @@ impl PyValueRefIter {
             return Ok(None);
         }
 
+        let real_idx = (self.start as i64 + self.index as i64 * self.step) as usize;
         let value_ref = ValueRef::new(&self.reader, self.offset);
 
         let item = match self.tag {
             ZooType::Array => {
-                let item_ref = value_ref.array_get(self.index as usize)?;
+                let item_ref = value_ref.array_get(real_idx)?;
                 extract_value(py, self.reader.clone(), item_ref)?
             }
             ZooType::BigList => {
-                let (page_size, height, _, _) = value_ref.biglist_meta()?;
-
-                let in_cached_leaf = if self.biglist_leaf_off.is_some() {
-                    self.index >= self.biglist_leaf_start_idx
-                        && self.index < self.biglist_leaf_start_idx + (page_size as u64)
-                } else {
-                    false
-                };
-
-                if !in_cached_leaf {
-                    let mut curr_off = value_ref.biglist_meta()?.3;
-                    let mut items_per_branch = 1u64;
-                    for _ in 0..height {
-                        items_per_branch = items_per_branch
-                            .checked_mul(page_size as u64)
-                            .ok_or_else(|| PyRuntimeError::new_err("BigList height overflow"))?;
-                    }
-
-                    let mut remaining_idx = self.index;
-                    for _ in 0..height {
-                        let child_idx = remaining_idx / items_per_branch;
-                        remaining_idx %= items_per_branch;
-                        items_per_branch /= page_size as u64;
-                        curr_off = value_ref.read_u64_at(curr_off + 16 + (child_idx * 8))?;
-                    }
-
-                    self.biglist_leaf_off = Some(curr_off);
-                    self.biglist_leaf_start_idx = self.index - (self.index % (page_size as u64));
-                }
-
-                let leaf_off = self.biglist_leaf_off.unwrap();
-                let idx_in_leaf = (self.index - self.biglist_leaf_start_idx) as usize;
-                let leaf_ref = ValueRef::new(&self.reader, leaf_off);
-
-                let leaf_len = leaf_ref.array_len_unchecked();
-                if idx_in_leaf >= leaf_len {
-                    return Err(PyRuntimeError::new_err(
-                        "Iterator out of bounds in BigList leaf",
-                    ));
-                }
-
-                let item_off = leaf_ref.read_u64_at(leaf_off + 16 + (idx_in_leaf as u64 * 8))?;
-                let item_ref = ValueRef::new(&self.reader, item_off);
+                let item_ref = value_ref.biglist_get(real_idx as u64)?;
                 extract_value(py, self.reader.clone(), item_ref)?
             }
             ZooType::Object => match self.iter_type {
                 IterType::Keys => {
-                    let (key, _) = value_ref.object_get_entry_at(self.index as usize)?;
+                    let (key, _) = value_ref.object_get_entry_at(real_idx)?;
                     PyString::new(py, key).into_any().unbind()
                 }
                 IterType::Values => {
-                    let (_, val_ref) = value_ref.object_get_entry_at(self.index as usize)?;
+                    let (_, val_ref) = value_ref.object_get_entry_at(real_idx)?;
                     extract_value(py, self.reader.clone(), val_ref)?
                 }
                 IterType::Items => {
-                    let (key, val_ref) = value_ref.object_get_entry_at(self.index as usize)?;
+                    let (key, val_ref) = value_ref.object_get_entry_at(real_idx)?;
                     let key_py = PyString::new(py, key).into_any();
                     let val_py = extract_value(py, self.reader.clone(), val_ref)?;
                     (key_py, val_py).into_pyobject(py)?.into_any().unbind()
                 }
             },
             _ if self.tag.is_packed() => {
-                let val = value_ref.packed_get(self.index as usize)?;
+                let val = value_ref.packed_get(real_idx)?;
                 zoo_value_to_python(py, val)?
             }
             _ => return Err(PyRuntimeError::new_err("Value is not iterable")),
@@ -154,5 +115,169 @@ impl PySmallArray {
     #[new]
     fn new(values: Vec<PyObject>) -> Self {
         Self(values)
+    }
+}
+#[pyclass]
+pub struct PyZooSlice {
+    pub(crate) reader: Arc<ZooReader>,
+    pub(crate) offset: u64,
+    pub(crate) tag: ZooType,
+    pub(crate) start: usize,
+    pub(crate) stop: usize,
+    pub(crate) step: isize,
+    pub(crate) slice_len: usize,
+}
+
+#[pymethods]
+impl PyZooSlice {
+    fn __len__(&self) -> usize {
+        self.slice_len
+    }
+
+    fn __getitem__(&self, py: Python<'_>, index: isize) -> PyResult<PyObject> {
+        let idx = if index < 0 {
+            let i = self.slice_len as isize + index;
+            if i < 0 {
+                return Err(pyo3::exceptions::PyIndexError::new_err(
+                    "index out of range",
+                ));
+            }
+            i as usize
+        } else {
+            if index as usize >= self.slice_len {
+                return Err(pyo3::exceptions::PyIndexError::new_err(
+                    "index out of range",
+                ));
+            }
+            index as usize
+        };
+
+        let real_idx = (self.start as isize + idx as isize * self.step) as usize;
+        let value_ref = ValueRef::new(&self.reader, self.offset);
+
+        match self.tag {
+            ZooType::Array => {
+                let item_ref = value_ref.array_get(real_idx)?;
+                extract_value(py, self.reader.clone(), item_ref)
+            }
+            ZooType::BigList => {
+                let item_ref = value_ref.biglist_get(real_idx as u64)?;
+                extract_value(py, self.reader.clone(), item_ref)
+            }
+            _ if self.tag.is_packed() => {
+                let val = value_ref.packed_get(real_idx)?;
+                zoo_value_to_python(py, val)
+            }
+            _ => Err(PyRuntimeError::new_err("Slice not supported for this type")),
+        }
+    }
+
+    fn __iter__(slf: PyRef<'_, Self>) -> PyValueRefIter {
+        PyValueRefIter {
+            reader: slf.reader.clone(),
+            offset: slf.offset,
+            index: 0,
+            length: slf.slice_len as u64,
+            start: slf.start as u64,
+            step: slf.step as i64,
+            tag: slf.tag,
+            iter_type: IterType::Values,
+        }
+    }
+
+    fn __repr__(&self) -> String {
+        format!(
+            "ZooSlice(type={:?}, len={}, range={}:{}:{})",
+            self.tag, self.slice_len, self.start, self.stop, self.step
+        )
+    }
+
+    unsafe fn __getbuffer__(
+        slf: PyRef<'_, Self>,
+        view: *mut pyo3::ffi::Py_buffer,
+        flags: c_int,
+    ) -> PyResult<()> {
+        let py = slf.py();
+
+        if !slf.tag.is_packed() {
+            return Err(PyRuntimeError::new_err(
+                "Buffer protocol only supported for Packed array slices",
+            ));
+        }
+
+        let (item_size, format) = match slf.tag {
+            ZooType::PackedU8 => (1, "B"),
+            ZooType::PackedU16 => (2, "H"),
+            ZooType::PackedU32 => (4, "I"),
+            ZooType::PackedU64 => (8, "Q"),
+            ZooType::PackedI8 => (1, "b"),
+            ZooType::PackedI16 => (2, "h"),
+            ZooType::PackedI32 => (4, "i"),
+            ZooType::PackedI64 => (8, "q"),
+            ZooType::PackedF32 => (4, "f"),
+            ZooType::PackedF64 => (8, "d"),
+            _ => unreachable!(),
+        };
+
+        let start_pos = (slf.offset + 16 + (slf.start as u64 * item_size as u64)) as usize;
+        let data_ptr = unsafe { slf.reader.bytes().as_ptr().add(start_pos) };
+
+        if view.is_null() {
+            return Err(PyRuntimeError::new_err("View is null"));
+        }
+
+        unsafe {
+            (*view).buf = data_ptr as *mut c_void;
+            (*view).len = (slf.slice_len * item_size) as isize;
+            (*view).readonly = 1;
+            (*view).itemsize = item_size as isize;
+
+            if (flags & pyo3::ffi::PyBUF_FORMAT) == pyo3::ffi::PyBUF_FORMAT {
+                let msg = CString::new(format).unwrap();
+                (*view).format = msg.into_raw() as *mut c_char;
+            } else {
+                (*view).format = std::ptr::null_mut();
+            }
+
+            if (flags & pyo3::ffi::PyBUF_ND) == pyo3::ffi::PyBUF_ND {
+                (*view).ndim = 1;
+                let data = Box::new([slf.slice_len as isize, slf.step * item_size as isize]);
+                let data_ptr = Box::into_raw(data) as *mut isize;
+
+                (*view).shape = data_ptr;
+                if (flags & pyo3::ffi::PyBUF_STRIDES) == pyo3::ffi::PyBUF_STRIDES {
+                    (*view).strides = data_ptr.add(1);
+                } else {
+                    (*view).strides = std::ptr::null_mut();
+                }
+                (*view).internal = data_ptr as *mut c_void;
+            } else {
+                (*view).ndim = 0;
+                (*view).shape = std::ptr::null_mut();
+                (*view).strides = std::ptr::null_mut();
+                (*view).internal = std::ptr::null_mut();
+            }
+
+            (*view).suboffsets = std::ptr::null_mut();
+
+            let obj = slf.into_pyobject(py)?;
+            (*view).obj = pyo3::Bound::as_ptr(&obj.into_any());
+            pyo3::ffi::Py_XINCREF((*view).obj);
+        }
+
+        Ok(())
+    }
+
+    unsafe fn __releasebuffer__(&self, view: *mut pyo3::ffi::Py_buffer) {
+        if !view.is_null() {
+            unsafe {
+                if !(*view).format.is_null() {
+                    let _ = CString::from_raw((*view).format);
+                }
+                if !(*view).internal.is_null() {
+                    let _ = Box::from_raw((*view).internal as *mut [isize; 2]);
+                }
+            }
+        }
     }
 }

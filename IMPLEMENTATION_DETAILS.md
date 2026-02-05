@@ -1,10 +1,10 @@
 # ZooParse Implementation Details
 
-Este documento define las entidades de dominio y sus relaciones para implementar el formato ZooParse según el [RFC-001](file:///Users/bctm/Documents/zooparse/RFC.md).
+This document defines the domain entities and their relationships for implementing the ZooParse format according to [RFC-001](file:///Users/bctm/Documents/zooparse/RFC.md).
 
 ---
 
-## 1. Arquitectura General
+## 1. General Architecture
 
 ```
 ┌─────────────────────────────────────────────────────────────┐
@@ -25,7 +25,7 @@ Este documento define las entidades de dominio y sus relaciones para implementar
 │  │   │U8-U64    │ │          │ │ Packed   │           │    │
 │  │   │I8-I64    │ │          │ │          │           │    │
 │  │   │F32,F64   │ │          │ │          │           │    │
-│  │   └──────────┘ └──────────┘ └──────────┘           │    │
+│  └──────────┘ └──────────┘ └──────────┘           │    │
 │  └─────────────────────────────────────────────────────┘    │
 │                            │                                │
 │                            ▼                                │
@@ -38,32 +38,32 @@ Este documento define las entidades de dominio y sus relaciones para implementar
 
 ---
 
-## 2. Entidades Principales
+## 2. Main Entities
 
 ### 2.1 File Header
 
-| Campo        | Tipo       | Offset | Tamaño | Descripción                              |
+| Field        | Type       | Offset | Size | Description                              |
 |--------------|------------|--------|--------|------------------------------------------|
-| magic        | `[u8; 8]`  | 0      | 8      | Bytes mágicos: `0x5A4F4F010D0A0000`      |
-| file_uuid    | `[u8; 16]` | 8      | 16     | UUID único del archivo                   |
-| created_at   | `u64`      | 24     | 8      | Timestamp UNIX en nanosegundos           |
-| version      | `u32`      | 32     | 4      | Versión del formato (actualmente 1)      |
-| reserved     | `[u8; 28]` | 36     | 28     | Reservado (zeros)                        |
+| magic        | `[u8; 8]`  | 0      | 8      | Magic Bytes: `0x5A4F4F010D0A0000`        |
+| file_uuid    | `[u8; 16]` | 8      | 16     | Unique file UUID                         |
+| created_at   | `u64`      | 24     | 8      | UNIX Timestamp in nanoseconds            |
+| version      | `u32`      | 32     | 4      | Format version (currently 1)             |
+| reserved     | `[u8; 28]` | 36     | 28     | Reserved (zeros)                         |
 
-**Total: 64 bytes (inmutable)**
+**Total: 64 bytes (immutable)**
 
 ---
 
 ### 2.2 File Footer
 
-| Campo                  | Tipo       | Offset | Tamaño | Descripción                                   |
+| Field                  | Type       | Offset | Size | Description                                   |
 |------------------------|------------|--------|--------|-----------------------------------------------|
-| root_offset            | `u64`      | 0      | 8      | Offset al Object/Array raíz                   |
-| transaction_id         | `u64`      | 8      | 8      | ID monotónico de la última transacción        |
-| checksum               | `u64`      | 16     | 8      | XXHash64 de los bytes 0-55 del footer         |
-| previous_footer_offset | `u64`      | 24     | 8      | Offset al footer anterior (0 = ninguno)       |
-| reserved               | `[u8; 24]` | 32     | 24     | Reservado (zeros)                             |
-| magic                  | `[u8; 8]`  | 56     | 8      | Mismo que header: `0x5A4F4F010D0A0000`        |
+| root_offset            | `u64`      | 0      | 8      | Offset to the root Object/Array               |
+| transaction_id         | `u64`      | 8      | 8      | Monotonic ID of the last transaction          |
+| checksum               | `u64`      | 16     | 8      | XXHash64 of footer bytes 0-55                 |
+| previous_footer_offset | `u64`      | 24     | 8      | Offset to the previous footer (0 = none)      |
+| reserved               | `[u8; 24]` | 32     | 24     | Reserved (zeros)                              |
+| magic                  | `[u8; 8]`  | 56     | 8      | Same as header: `0x5A4F4F010D0A0000`          |
 
 **Total: 64 bytes**
 
@@ -71,7 +71,7 @@ Este documento define las entidades de dominio y sus relaciones para implementar
 
 ### 2.3 ZooType (Tag Enum)
 
-Representa el tipo de cada valor. Ocupa 1 byte.
+Represents the type of each value. Occupies 1 byte.
 
 ```rust
 #[repr(u8)]
@@ -107,49 +107,49 @@ enum ZooType {
 
 ---
 
-### 2.4 ZooValue (Union de Valores)
+### 2.4 ZooValue (Value Union)
 
-Representa cualquier valor serializable en el formato.
+Represents any serializable value in the format.
 
 ```
-                              ZooValue (enum)
-                                   │
-       ┌───────────────────────────┼───────────────────────────┐
-       │                           │                           │
-   Primitivos               Variable Length              Compound
-       │                           │                           │
-   ┌───┴───┐                   ┌───┴───┐                   ┌───┴───┐
-   │       │                   │       │                   │       │
-┌──┴──┐ ┌──┴──┐             ┌──┴──┐ ┌──┴──┐             ┌──┴──┐ ┌──┴──┐
-│Null │ │Bool │             │Str  │ │Bin  │             │Array│ │Obj  │
-└─────┘ └─────┘             └─────┘ └─────┘             └─────┘ └─────┘
+                               ZooValue (enum)
+                                    │
+        ┌───────────────────────────┼───────────────────────────┐
+        │                           │                           │
+    Primitives               Variable Length              Compound
+        │                           │                           │
+    ┌───┴───┐                   ┌───┴───┐                   ┌───┴───┐
+    │       │                   │       │                   │       │
+ ┌──┴──┐ ┌──┴──┐             ┌──┴──┐ ┌──┴──┐             ┌──┴──┐ ┌──┴──┐
+ │Null │ │Bool │             │Str  │ │Bin  │             │Array│ │Obj  │
+ └─────┘ └─────┘             └─────┘ └─────┘             └─────┘ └─────┘
 
-┌───────────────────────────────────────────────────────────────────┐
-│                        Numeric Types                              │
-├─────────┬─────────┬─────────┬─────────┬─────────┬─────────────────┤
-│   U8    │   U16   │   U32   │   U64   │   I8    │   I16           │
-│   I32   │   I64   │   F32   │   F64   │         │                 │
-└─────────┴─────────┴─────────┴─────────┴─────────┴─────────────────┘
+ ┌───────────────────────────────────────────────────────────────────┐
+ │                        Numeric Types                              │
+ ├─────────┬─────────┬─────────┬─────────┬─────────┬─────────────────┤
+ │   U8    │   U16   │   U32   │   U64   │   I8    │   I16           │
+ │   I32   │   I64   │   F32   │   F64   │         │                 │
+ └─────────┴─────────┴─────────┴─────────┴─────────┴─────────────────┘
 
-┌───────────────────────────────────────────────────────────────────┐
-│                       Packed Arrays                               │
-├──────────┬──────────┬──────────┬──────────┬──────────┬────────────┤
-│ PackedU8 │ PackedU16│ PackedU32│ PackedU64│ PackedI8 │ PackedI16  │
-│ PackedI32│ PackedI64│ PackedF32│ PackedF64│          │            │
-└──────────┴──────────┴──────────┴──────────┴──────────┴────────────┘
+ ┌───────────────────────────────────────────────────────────────────┐
+ │                       Packed Arrays                               │
+ ├──────────┬──────────┬──────────┬──────────┬──────────┬────────────┤
+ │ PackedU8 │ PackedU16│ PackedU32│ PackedU64│ PackedI8 │ PackedI16  │
+ │ PackedI32│ PackedI64│ PackedF32│ PackedF64│          │            │
+ └──────────┴──────────┴──────────┴──────────┴──────────┴────────────┘
 ```
 
 ---
 
-## 3. Layouts de Memoria
+## 3. Memory Layouts
 
-### 3.1 Primitivos de Tamaño Fijo (8 bytes)
+### 3.1 Fixed-Size Primitives (8 bytes)
 
 ```
 [ Tag (1B) ] [ Padding ] [ Value ]
 ```
 
-| Tipo   | Padding | Value Size | Total |
+| Type   | Padding | Value Size | Total |
 |--------|---------|------------|-------|
 | Null   | 7       | 0          | 8     |
 | Bool   | 6       | 1          | 8     |
@@ -158,13 +158,13 @@ Representa cualquier valor serializable en el formato.
 | U32/I32| 3       | 4          | 8     |
 | F32    | 3       | 4          | 8     |
 
-### 3.2 Primitivos de 16 bytes
+### 3.2 16-byte Primitives
 
 ```
 [ Tag (1B) ] [ Padding (7B) ] [ Value (8B) ]
 ```
 
-| Tipo   | Padding | Value Size | Total |
+| Type   | Padding | Value Size | Total |
 |--------|---------|------------|-------|
 | U64/I64| 7       | 8          | 16    |
 | F64    | 7       | 8          | 16    |
@@ -175,9 +175,9 @@ Representa cualquier valor serializable en el formato.
 [ Tag (1B) ] [ Reserved (7B) ] [ Length (8B) ] [ Bytes... ] [ Padding ]
 ```
 
-- Header: 16 bytes fijos
+- Header: 16 fixed bytes
 - Payload: `length` bytes
-- Padding: `(8 - (offset + length) % 8) % 8` bytes
+- Padding: `(64 - (offset + length) % 64) % 64` bytes
 
 ### 3.4 Array
 
@@ -199,7 +199,7 @@ Representa cualquier valor serializable en el formato.
 
 - Header: 16 bytes
 - Entries: `count × 16` bytes (key offset + value offset)
-- **Invariante**: Keys ordenadas lexicográficamente, sin duplicados
+- **Invariant**: Keys lexicographically sorted, no duplicates
 
 ### 3.6 Packed Arrays
 
@@ -209,11 +209,11 @@ Representa cualquier valor serializable en el formato.
 
 - Header: 16 bytes
 - Data: `count × element_size` bytes
-- Padding para alineación a 8 bytes
+- Padding for 64-byte alignment
 
 ---
 
-## 4. Relaciones entre Entidades
+## 4. Entity Relationships
 
 ```
 ┌─────────────────────────────────────────────────────────────────────────┐
@@ -256,51 +256,51 @@ Representa cualquier valor serializable en el formato.
 
 ---
 
-## 5. Entidades de Runtime
+## 5. Runtime Entities
 
-### 5.1 ZooFile (Manejo de archivo)
+### 5.1 ZooFile (File handling)
 
-Representa un archivo ZooParse abierto.
+Represents an open ZooParse file.
 
-| Campo         | Tipo              | Descripción                           |
+| Field         | Type              | Description                           |
 |---------------|-------------------|---------------------------------------|
-| path          | `PathBuf`         | Ruta al archivo                       |
+| path          | `PathBuf`         | Path to the file                      |
 | mmap          | `Mmap`            | Memory-mapped region                  |
-| header        | `FileHeader`      | Header parseado                       |
-| current_footer| `FileFooter`      | Footer actual (snapshot)              |
+| header        | `FileHeader`      | Parsed Header                         |
+| current_footer| `FileFooter`      | Current Footer (snapshot)             |
 
-### 5.2 ZooReader (Lectura zero-copy)
+### 5.2 ZooReader (Zero-copy reading)
 
-Provee acceso de solo lectura al archivo.
+Provides read-only access to the file.
 
-| Campo      | Tipo           | Descripción                              |
+| Field      | Type           | Description                              |
 |------------|----------------|------------------------------------------|
-| file       | `&ZooFile`     | Referencia al archivo                    |
-| root       | `ValueRef`     | Referencia al valor raíz                 |
+| file       | `&ZooFile`     | Reference to the file                    |
+| root       | `ValueRef`     | Reference to the root value              |
 
-### 5.3 ZooWriter (Escritura transaccional)
+### 5.3 ZooWriter (Transactional writing)
 
-Maneja escrituras append-only con transacciones.
+Handles append-only writes with transactions.
 
-| Campo           | Tipo            | Descripción                            |
+| Field           | Type            | Description                            |
 |-----------------|-----------------|----------------------------------------|
-| file            | `File`          | Handle del archivo                     |
-| buffer          | `Vec<u8>`       | Buffer de escritura                    |
-| next_offset     | `u64`           | Próximo offset de escritura            |
-| transaction_id  | `u64`           | ID de la transacción actual            |
+| file            | `File`          | File handle                            |
+| buffer          | `Vec<u8>`       | Write buffer                           |
+| next_offset     | `u64`           | Next write offset                      |
+| transaction_id  | `u64`           | Current transaction ID                 |
 
-### 5.4 ValueRef (Referencia lazy a valor)
+### 5.4 ValueRef (Lazy value reference)
 
-Representa una referencia zero-copy a un valor en el mmap.
+Represents a zero-copy reference to a value in the mmap.
 
-| Campo   | Tipo        | Descripción                               |
+| Field   | Type        | Description                               |
 |---------|-------------|-------------------------------------------|
-| offset  | `u64`       | Offset en el archivo                      |
-| tag     | `ZooType`   | Tipo del valor                            |
+| offset  | `u64`       | Offset in the file                        |
+| tag     | `ZooType`   | Value type                                |
 
 ---
 
-## 6. Errores
+## 6. Errors
 
 ```rust
 #[derive(Debug, thiserror::Error)]
@@ -351,7 +351,7 @@ enum ZooError {
 
 ---
 
-## 7. Límites y Constantes
+## 7. Limits and Constants
 
 ```rust
 mod limits {
@@ -369,15 +369,15 @@ mod constants {
     pub const VERSION: u32 = 1;
     pub const HEADER_SIZE: usize = 64;
     pub const FOOTER_SIZE: usize = 64;
-    pub const ALIGNMENT: usize = 8;
+    pub const ALIGNMENT: usize = 64;
 }
 ```
 
 ---
 
-## 8. Flujo de Operaciones
+## 8. Operation Flow
 
-### 8.1 Lectura
+### 8.1 Reading
 
 ```
 READ FLOW:
@@ -414,7 +414,7 @@ READ FLOW:
    │◄───────────────────│                  │                  │
 ```
 
-### 8.2 Escritura
+### 8.2 Writing
 
 ```
 WRITE FLOW:
@@ -454,23 +454,23 @@ WRITE FLOW:
 
 ---
 
-## 9. Estructura de Módulos Propuesta
+## 9. Proposed Module Structure
 
 ```
 src/zooparse_core/src/
 ├── lib.rs              # Entry point, PyO3 bindings
 ├── types/
-│   ├── mod.rs
+├── mod.rs
 │   ├── tag.rs          # ZooType enum
 │   ├── value.rs        # ZooValue enum
 │   ├── header.rs       # FileHeader
 │   └── footer.rs       # FileFooter
 ├── io/
-│   ├── mod.rs
+├── mod.rs
 │   ├── reader.rs       # ZooReader, ValueRef
 │   └── writer.rs       # ZooWriter, serialization
 ├── validation/
-│   ├── mod.rs
+├── mod.rs
 │   └── limits.rs       # Limit checks
 ├── error.rs            # ZooError
 └── constants.rs        # Magic, version, sizes
@@ -478,58 +478,58 @@ src/zooparse_core/src/
 
 ---
 
-## 10. Decisiones de Diseño
+## 10. Design Decisions
 
 ### 10.1 String Interning
 
-**Decisión**: Interning manual por parte del usuario.
+**Decision**: Manual interning by the user.
 
-El Writer devuelve el offset de cada valor escrito. El usuario puede reutilizar ese offset 
-para apuntar al mismo valor desde múltiples lugares.
+The Writer returns the offset of each written value. The user can reuse that offset 
+to point to the same value from multiple places.
 
 ```rust
 let name_offset = writer.write_string("Alice")?;
 
 let obj1 = writer.write_object(&[("name", name_offset)])?;
-let obj2 = writer.write_object(&[("author", name_offset)])?; // reutiliza el offset
+let obj2 = writer.write_object(&[("author", name_offset)])?; // reuse offset
 ```
 
-**Rationale**: Consistente con la filosofía "No Implicit Magic" del RFC.
+**Rationale**: Consistent with the "No Implicit Magic" philosophy of the RFC.
 
 ---
 
-### 10.2 Validación UTF-8
+### 10.2 UTF-8 Validation
 
-**Decisión**: Validar UTF-8 solo al escribir.
+**Decision**: Validate UTF-8 only on write.
 
-El Reader asume que el archivo es válido si fue creado con el Writer oficial.
+The Reader assumes the file is valid if created with the official Writer.
 
-**Rationale**: Máximo performance en lectura, consistente con zero-copy.
+**Rationale**: Maximum read performance, consistent with zero-copy.
 
 ---
 
-### 10.3 API de Python
+### 10.3 Python API
 
-**Decisión**: Lazy loading con tipos Python nativos + acceso a ValueRef.
+**Decision**: Lazy loading with native Python types + ValueRef access.
 
-Los objetos se comportan como tipos Python (`dict`, `list`) pero leen lazy del mmap.
-El usuario puede acceder al `ValueRef` subyacente si necesita el offset o tipo raw.
+Objects behave like Python types (`dict`, `list`) but read lazily from the mmap.
+The user can access the underlying `ValueRef` if they need the offset or raw type.
 
 ```python
 zoo_data = zooparse.open("data.zoo")
-root = zoo_data.root                  # Lazy, parece dict
+root = zoo_data.root                  # Lazy, acts like dict
 
-name = root["user"]["name"]           # Lee bajo demanda -> str
-ages = root["ages"]                   # Se comporta como list
+name = root["user"]["name"]           # Read on demand -> str
+ages = root["ages"]                   # Behaves like list
 
-ref = root["user"]._ref               # Acceso a ValueRef (offset, tag)
+ref = root["user"]._ref               # Access to ValueRef (offset, tag)
 ```
 
 ---
 
 ### 10.4 Compaction
 
-**Decisión**: Disponible en CLI y API.
+**Decision**: Available in CLI and API.
 
 ```bash
 zooparse compact input.zoo output.zoo
@@ -540,80 +540,80 @@ zooparse.compact("input.zoo", "output.zoo")
 ```
 
 > [!WARNING]
-> Compaction es una operación destructiva que elimina el historial de transacciones.
-> Después de compactar, no es posible volver a snapshots anteriores.
+> Compaction is a destructive operation that removes transaction history.
+> After compacting, it's not possible to return to previous snapshots.
 
 ---
 
-### 10.4.1 Reparación de archivos corruptos
+### 10.4.1 Repairing Corrupt Files
 
-Si un archivo está corrupto (ej: write incompleto), se lanza `TrailingGarbage`.
+If a file is corrupt (e.g., incomplete write), `TrailingGarbage` is thrown.
 
-Utilidades disponibles en CLI y API:
+Utilities available via CLI and API:
 
 ```bash
-zooparse repair input.zoo output.zoo           # Copia al último snapshot válido
-zooparse repair input.zoo output.zoo --tx=5    # Vuelve a transacción específica
+zooparse repair input.zoo output.zoo           # Copy to last valid snapshot
+zooparse repair input.zoo output.zoo --tx=5    # Rollback to specific transaction
 ```
 
 ```python
-zooparse.repair("input.zoo", "output.zoo")              # Último snapshot válido
-zooparse.repair("input.zoo", "output.zoo", tx_id=5)     # Transacción específica
+zooparse.repair("input.zoo", "output.zoo")              # Last valid snapshot
+zooparse.repair("input.zoo", "output.zoo", tx_id=5)     # Specific transaction
 ```
 
 ---
 
 ### 10.5 Memory Safety
 
-**Decisión**: Snapshot inmutable con refresh manual.
+**Decision**: Immutable snapshot with manual refresh.
 
-- Al abrir el archivo, se copia el footer actual a RAM (snapshot)
-- El snapshot es inmutable durante la vida del Reader
-- El usuario llama `.refresh()` para ver nuevas transacciones
-- El modelo append-only garantiza que el snapshot sigue siendo válido
+- When opening the file, the current footer is copied to RAM (snapshot)
+- The snapshot is immutable during the Reader's lifetime
+- The user calls `.refresh()` to see new transactions
+- The append-only model guarantees the snapshot remains valid
 
 ---
 
-### 10.6 Writer API en Python
+### 10.6 Python Writer API
 
-**Decisión**: API unificada con conversión automática.
+**Decision**: Unified API with automatic conversion.
 
 ```python
 with zooparse.open("data.zoo") as zoo_data:
     zoo_data.root = {"name": "Alice", "ages": [25, 30]}
 ```
 
-- El `with` hace commit automático al salir
-- Conversión automática de tipos Python a ZooValue
-- Para control fino (reutilizar offsets), se exponen métodos adicionales
+- `with` statement performs automatic commit on exit
+- Automatic conversion from Python types to ZooValue
+- Additional methods exposed for fine-grained control (offset reuse)
 
 ---
 
-### 10.7 Ciclos en estructuras
+### 10.7 Structure Cycles
 
-**Decisión**: Permitir ciclos, documentar el límite.
+**Decision**: Allow cycles, document the limit.
 
-Si el usuario reutiliza offsets manualmente puede crear grafos cíclicos.
-El Reader usa MAX_NESTING_DEPTH (255) para prevenir loops infinitos durante traversal.
+By manually reusing offsets, users can create cyclic graphs.
+The Reader uses MAX_NESTING_DEPTH (255) to prevent infinite loops during traversal.
 
 ---
 
 ### 10.8 Refresh
 
-**Decisión**: Recrear el mmap completo al hacer `.refresh()`.
+**Decision**: Recreate entire mmap on `.refresh()`.
 
-Cuando el usuario llama `.refresh()`:
-1. Se cierra el mmap actual
-2. Se crea un nuevo mmap del archivo completo (puede haber crecido)
-3. Se lee el footer actual como nuevo snapshot
+When the user calls `.refresh()`:
+1. Current mmap is closed
+2. New mmap of the entire file is created (it may have grown)
+3. Current footer is read as the new snapshot
 
-El costo de recrear el mmap es despreciable (~microsegundos) ya que el OS no copia datos.
+The cost of recreating the mmap is negligible (~microseconds) as the OS doesn't copy data.
 
 ---
 
-### 10.9 Conversión de tipos Python
+### 10.9 Python Type Conversion
 
-**Decisión**: Tipos máximo por defecto con helpers para especificar.
+**Decision**: Default to maximum types with helpers for specifics.
 
 | Python | ZooValue |
 |--------|----------|
@@ -626,7 +626,7 @@ El costo de recrear el mmap es despreciable (~microsegundos) ya que el OS no cop
 | `list` | Array |
 | `dict` | Object |
 
-Para tipos específicos:
+For specific types:
 ```python
 zoo.u8(255)      # → U8
 zoo.f32(3.14)    # → F32
@@ -637,28 +637,32 @@ zoo.i16(-100)    # → I16
 
 ### 10.10 Packed Arrays
 
-**Decisión**: Solo helper explícito por ahora.
+**Decision**: Explict helper only for now.
 
 ```python
 zoo_data.root = {"values": zoo.packed_u64([1, 2, 3])}
 ```
 
-Conversión automática de numpy queda para futuras versiones.
+Automatic numpy conversion is planned for future versions.
 
 ---
 
-### 10.11 Modos de apertura
+### 10.11 Opening Modes
 
-**Decisión**: Lectura + escritura, crea si no existe.
+**Decision**: Read + write, create if not exists.
 
 ```python
-zooparse.open("data.zoo")  # Abre o crea, permite leer y escribir
+zooparse.open("data.zoo")  # Opens or creates, allows read and write
 ```
 
 ---
 
-## 11. Referencias
+## 11. References
 
 - [RFC-001: ZooParse Architecture](file:///Users/bctm/Documents/zooparse/RFC.md)
-- [XXHash64](https://xxhash.com/) - Algoritmo de checksum
+- [XXHash64](https://xxhash.com/) - Checksum algorithm
 - [mmap](https://man7.org/linux/man-pages/man2/mmap.2.html) - Memory mapping
+
+---
+
+End of Implementation Details

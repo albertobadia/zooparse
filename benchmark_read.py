@@ -5,8 +5,8 @@ import zooparse
 
 
 FILENAME = "large_zoo.zoo"
-RANDOM_SAMPLES = 1000
-SEQUENTIAL_COUNT = 10000
+RANDOM_SAMPLES = 10000
+SEQUENTIAL_COUNT = 100000
 
 
 def run_benchmark():

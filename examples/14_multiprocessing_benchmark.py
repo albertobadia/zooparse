@@ -7,9 +7,9 @@ import zooparse
 
 
 def worker_task(path, indices, results_queue):
-    """Tarea de cada trabajador: abre el archivo y lee los índices asignados."""
+    """Worker task: opens the file and reads the assigned indices."""
     try:
-        # Importante: Abrir el archivo dentro del proceso worker
+        # Important: Open the file inside the worker process
         zoo = zooparse.open(path)
         root = zoo.root
 
@@ -27,13 +27,13 @@ def worker_task(path, indices, results_queue):
 
 
 def split_list(alist, n):
-    """Divide una lista en n trozos aproximadamente iguales."""
+    """Splits a list into n approximately equal chunks."""
     k, m = divmod(len(alist), n)
     return [alist[i * k + min(i, m) : (i + 1) * k + min(i + 1, m)] for i in range(n)]
 
 
 def generate_indices_pattern(pattern, total_samples, max_index):
-    """Genera índices según el patrón especificado."""
+    """Generates indices according to the specified pattern."""
     if pattern == "random":
         return [random.randint(0, max_index - 1) for _ in range(total_samples)]
     elif pattern == "sequential":
@@ -47,22 +47,22 @@ def generate_indices_pattern(pattern, total_samples, max_index):
             indices.extend(chunk)
         return indices
     else:
-        raise ValueError(f"Patrón desconocido: {pattern}")
+        raise ValueError(f"Unknown pattern: {pattern}")
 
 
 def run_benchmark(path, num_workers, total_samples, max_index, pattern="random"):
-    print(f"\n--- Probando con {num_workers} Workers (Patrón: {pattern}) ---")
+    print(f"\n--- Testing with {num_workers} Workers (Pattern: {pattern}) ---")
 
-    # Generar índices según patrón
+    # Generate indices based on pattern
     indices = generate_indices_pattern(pattern, total_samples, max_index)
     chunks = split_list(indices, num_workers)
-    print(f"Patrón de acceso: {pattern}")
+    print(f"Access pattern: {pattern}")
     if pattern == "sequential":
-        print("⚡ Acceso secuencial (cache-friendly)")
+        print("⚡ Sequential access (cache-friendly)")
     elif pattern == "chunked":
-        print("📦 Acceso semi-secuencial (chunks localizados)")
+        print("📦 Semi-sequential access (localized chunks)")
     else:
-        print("🎲 Acceso aleatorio (caso worst-case)")
+        print("🎲 Random access (worst-case)")
 
     results_queue = mp.Queue()
     processes = []
@@ -97,16 +97,16 @@ def run_benchmark(path, num_workers, total_samples, max_index, pattern="random")
     print(f"Velocidad Agregada: {avg_speed:,.2f} items/sec")
     if worker_times:
         avg_worker = sum(worker_times) / len(worker_times)
-        print(f"Tiempo promedio por worker: {avg_worker:.4f}s")
+        print(f"Average time per worker: {avg_worker:.4f}s")
 
 
 if __name__ == "__main__":
     PATH = "large_zoo.zoo"
     if not os.path.exists(PATH):
-        print(f"Error: {PATH} no encontrado. Ejecuta primero generate_zoo.py")
+        print(f"Error: {PATH} not found. Run generate_zoo.py first")
         exit(1)
 
-    # Obtener el largo del archivo para los índices
+    # Get file length for indices
     zoo = zooparse.open(PATH)
     MAX_INDEX = len(zoo.root)
     zoo.close()
@@ -114,22 +114,22 @@ if __name__ == "__main__":
     TOTAL_SAMPLES = 200_000
 
     print(f"\n{'=' * 60}")
-    print("📊 COMPARACIÓN DE PATRONES DE ACCESO")
+    print("📊 ACCESS PATTERN COMPARISON")
     print(f"{'=' * 60}")
 
     patterns = ["random", "sequential", "chunked"]
 
     for pattern in patterns:
         print(f"\n{'-' * 40}")
-        print(f"Patrón: {pattern.upper()}")
+        print(f"Pattern: {pattern.upper()}")
         print(f"{'-' * 40}")
 
-        # Probamos con 1 worker (Basal)
+        # Test with 1 worker (Baseline)
         run_benchmark(PATH, 1, TOTAL_SAMPLES, MAX_INDEX, pattern)
 
-        # Probamos con 4 workers
+        # Test with 4 workers
         run_benchmark(PATH, 4, TOTAL_SAMPLES, MAX_INDEX, pattern)
 
-        # Probamos con el máximo de CPUs
+        # Test with max CPUs
         cpus = mp.cpu_count()
         run_benchmark(PATH, cpus, TOTAL_SAMPLES, MAX_INDEX, pattern)

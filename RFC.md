@@ -67,16 +67,16 @@ Notes:
 - **All numeric values** use little-endian byte order.
 - **Padding bytes** MUST be written as zeros. Readers SHOULD ignore padding.
 
-Alignment Rule: All Values must start at an offset divisible by 8 (64-bit alignment) to ensure CPU efficiency. Padding is added after the previous value if necessary.
+Alignment Rule: All Values must start at an offset divisible by 64 (Cache Line alignment) to ensure CPU cache efficiency. Padding is added after the previous value if necessary.
 
 Padding Calculation:
 ```
-padding_bytes = (8 - (current_offset % 8)) % 8
+padding_bytes = (64 - (current_offset % 64)) % 64
 ```
 Examples:
-- After writing 5 bytes → padding = 3 bytes (to reach offset 8)
-- After writing 8 bytes → padding = 0 bytes (already aligned)
-- After writing 13 bytes → padding = 3 bytes (to reach offset 16)
+- After writing 5 bytes → padding = 59 bytes (to reach offset 64)
+- After writing 64 bytes → padding = 0 bytes (already aligned)
+- After writing 100 bytes → padding = 28 bytes (to reach offset 128)
 
 
 3.3. Variable Length Data (String / Binary)
@@ -89,7 +89,7 @@ Used for types 0x0C (String) and 0x0D (Binary).
 • Reserved: 7 bytes. MUST be written as zeros. Readers SHOULD ignore.
 • Length: Number of bytes in the payload (little-endian u64).
 • Bytes: The raw data.
-• Padding: Zeros to align the next value to 8 bytes.
+• Padding: Zeros to align the next value to 64 bytes.
 
 **String Validation (Tag 0x0C):**
 - Writers MUST ensure the Bytes field contains valid UTF-8.
@@ -156,7 +156,7 @@ For performance-critical scenarios with homogeneous numeric data, Packed Arrays 
 • Reserved: 7 bytes. MUST be zeros.
 • Count: Number of elements (not bytes).
 • Values: Contiguous, no per-element tags. Directly mappable to `&[T]` in Rust or `T*` in C.
-• Padding: Zeros to align the next value to 8 bytes.
+• Padding: Zeros to align the next value to 64 bytes.
 
 **Example - PackedU64 with 1 million elements:**
 - Header: 16 bytes (Tag + Reserved + Count)

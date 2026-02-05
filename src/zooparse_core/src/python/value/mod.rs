@@ -9,7 +9,7 @@ pub(crate) mod types;
 
 pub use self::types::{
     IterType, PyPackedF32, PyPackedF64, PyPackedI8, PyPackedI16, PyPackedI32, PyPackedI64,
-    PyPackedU8, PyPackedU16, PyPackedU32, PyPackedU64, PySmallArray, PyValueRefIter,
+    PyPackedU8, PyPackedU16, PyPackedU32, PyPackedU64, PySmallArray, PyValueRefIter, PyZooSlice,
 };
 use std::ffi::CString;
 use std::os::raw::{c_char, c_int, c_void};
@@ -134,47 +134,36 @@ impl PyValueRef {
         let tag = value_ref.tag()?;
 
         if let Ok(slice) = key.downcast::<PySlice>() {
-            return {
-                macro_rules! handle_slice {
-                    ($len:expr, $get_fn:expr, $conv_fn:expr) => {{
-                        let indices = slice.indices($len as isize)?;
-                        let list = PyList::empty(py);
-                        let mut i = indices.start;
-                        while if indices.step > 0 {
-                            i < indices.stop
-                        } else {
-                            i > indices.stop
-                        } {
-                            let item = $get_fn(i)?;
-                            list.append($conv_fn(py, item)?)?;
-                            i += indices.step;
-                        }
-                        Ok(list.into_any().unbind())
-                    }};
+            let length = match tag {
+                ZooType::Array => value_ref.array_len()?,
+                _ if tag.is_packed() => value_ref.packed_len()?,
+                ZooType::BigList => {
+                    let (_, _, length, _) = value_ref.biglist_meta()?;
+                    length as usize
                 }
-
-                match tag {
-                    ZooType::Array => handle_slice!(
-                        value_ref.array_len()?,
-                        |i| value_ref.array_get(i as usize),
-                        |py, item| extract_value(py, self.reader.clone(), item)
-                    ),
-                    _ if tag.is_packed() => handle_slice!(
-                        value_ref.packed_len()?,
-                        |i| value_ref.packed_get(i as usize),
-                        |py, val| zoo_value_to_python(py, val)
-                    ),
-                    ZooType::BigList => handle_slice!(
-                        {
-                            let (_, _, length, _) = value_ref.biglist_meta()?;
-                            length
-                        },
-                        |i| value_ref.biglist_get(i as u64),
-                        |py, item| extract_value(py, self.reader.clone(), item)
-                    ),
-                    _ => Err(PyRuntimeError::new_err("Value is not sliceable")),
-                }
+                _ => return Err(PyRuntimeError::new_err("Value is not sliceable")),
             };
+
+            let indices = slice.indices(length as isize)?;
+            let slice_len = if indices.step > 0 {
+                (indices.stop.saturating_sub(indices.start) + indices.step - 1) / indices.step
+            } else {
+                (indices.stop.saturating_sub(indices.start) + indices.step + 1) / indices.step
+            }
+            .max(0) as usize;
+
+            return Ok(PyZooSlice {
+                reader: self.reader.clone(),
+                offset: self.offset,
+                tag,
+                start: indices.start as usize,
+                stop: indices.stop as usize,
+                step: indices.step,
+                slice_len,
+            }
+            .into_pyobject(py)?
+            .into_any()
+            .unbind());
         }
 
         match tag {
@@ -273,10 +262,10 @@ impl PyValueRef {
             offset: self.offset,
             index: 0,
             length,
+            start: 0,
+            step: 1,
             tag,
             iter_type: IterType::Items,
-            biglist_leaf_off: None,
-            biglist_leaf_start_idx: 0,
         }
         .into_pyobject(py)?
         .into_any()
@@ -296,10 +285,10 @@ impl PyValueRef {
             offset: self.offset,
             index: 0,
             length,
+            start: 0,
+            step: 1,
             tag,
             iter_type: IterType::Values,
-            biglist_leaf_off: None,
-            biglist_leaf_start_idx: 0,
         }
         .into_pyobject(py)?
         .into_any()
@@ -390,10 +379,10 @@ impl PyValueRef {
             offset: self.offset,
             index: 0,
             length,
+            start: 0,
+            step: 1,
             tag,
             iter_type: IterType::Keys,
-            biglist_leaf_off: None,
-            biglist_leaf_start_idx: 0,
         }
         .into_pyobject(py)?
         .into_any()
@@ -412,10 +401,10 @@ impl PyValueRef {
                     offset: self.offset,
                     index: 0,
                     length,
+                    start: 0,
+                    step: 1,
                     tag,
                     iter_type: IterType::Values,
-                    biglist_leaf_off: None,
-                    biglist_leaf_start_idx: 0,
                 }
                 .into_pyobject(py)?
                 .into_any()
@@ -428,10 +417,10 @@ impl PyValueRef {
                     offset: self.offset,
                     index: 0,
                     length,
+                    start: 0,
+                    step: 1,
                     tag,
                     iter_type: IterType::Values,
-                    biglist_leaf_off: None,
-                    biglist_leaf_start_idx: 0,
                 }
                 .into_pyobject(py)?
                 .into_any()
@@ -444,10 +433,10 @@ impl PyValueRef {
                     offset: self.offset,
                     index: 0,
                     length,
+                    start: 0,
+                    step: 1,
                     tag,
                     iter_type: IterType::Values,
-                    biglist_leaf_off: None,
-                    biglist_leaf_start_idx: 0,
                 }
                 .into_pyobject(py)?
                 .into_any()
@@ -458,10 +447,10 @@ impl PyValueRef {
                 offset: self.offset,
                 index: 0,
                 length: value_ref.object_len()? as u64,
+                start: 0,
+                step: 1,
                 tag,
                 iter_type: IterType::Keys,
-                biglist_leaf_off: None,
-                biglist_leaf_start_idx: 0,
             }
             .into_pyobject(py)?
             .into_any()
@@ -598,10 +587,6 @@ impl PyValueRef {
         }
 
         unsafe {
-            let obj = slf.into_pyobject(py)?;
-            (*view).obj = pyo3::Bound::as_ptr(&obj.into_any());
-            pyo3::ffi::Py_XINCREF((*view).obj);
-
             (*view).buf = data_ptr as *mut c_void;
             (*view).len = (item_count * item_size) as isize;
             (*view).readonly = 1;
@@ -616,20 +601,30 @@ impl PyValueRef {
 
             if (flags & pyo3::ffi::PyBUF_ND) == pyo3::ffi::PyBUF_ND {
                 (*view).ndim = 1;
-                (*view).shape = Box::into_raw(Box::new(item_count as isize));
+
+                // Single allocation for shape and strides.
+                let data = Box::new([item_count as isize, item_size as isize]);
+                let data_ptr = Box::into_raw(data) as *mut isize;
+
+                (*view).shape = data_ptr;
                 if (flags & pyo3::ffi::PyBUF_STRIDES) == pyo3::ffi::PyBUF_STRIDES {
-                    (*view).strides = Box::into_raw(Box::new(item_size as isize));
+                    (*view).strides = data_ptr.add(1);
                 } else {
                     (*view).strides = std::ptr::null_mut();
                 }
+                (*view).internal = data_ptr as *mut c_void;
             } else {
                 (*view).ndim = 0;
                 (*view).shape = std::ptr::null_mut();
                 (*view).strides = std::ptr::null_mut();
+                (*view).internal = std::ptr::null_mut();
             }
 
             (*view).suboffsets = std::ptr::null_mut();
-            (*view).internal = std::ptr::null_mut();
+
+            let obj = slf.into_pyobject(py)?;
+            (*view).obj = pyo3::Bound::as_ptr(&obj.into_any());
+            pyo3::ffi::Py_XINCREF((*view).obj);
         }
 
         Ok(())
@@ -641,11 +636,8 @@ impl PyValueRef {
                 if !(*view).format.is_null() {
                     let _ = CString::from_raw((*view).format);
                 }
-                if !(*view).shape.is_null() {
-                    let _ = Box::from_raw((*view).shape);
-                }
-                if !(*view).strides.is_null() {
-                    let _ = Box::from_raw((*view).strides);
+                if !(*view).internal.is_null() {
+                    let _ = Box::from_raw((*view).internal as *mut [isize; 2]);
                 }
             }
         }
