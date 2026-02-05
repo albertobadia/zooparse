@@ -117,4 +117,74 @@ impl<'a> ValueRef<'a> {
         }
         Ok(entries)
     }
+
+    pub fn array_iter_lazy(&self) -> Result<ArrayIter<'a>> {
+        let len = self.array_len()?;
+        Ok(ArrayIter {
+            value_ref: *self,
+            index: 0,
+            len,
+        })
+    }
+
+    pub fn object_iter_lazy(&self) -> Result<ObjectIter<'a>> {
+        let len = self.object_len()?;
+        Ok(ObjectIter {
+            value_ref: *self,
+            index: 0,
+            len,
+        })
+    }
 }
+
+pub struct ArrayIter<'a> {
+    value_ref: ValueRef<'a>,
+    index: usize,
+    len: usize,
+}
+
+impl<'a> Iterator for ArrayIter<'a> {
+    type Item = Result<ValueRef<'a>>;
+
+    fn next(&mut self) -> Option<Self::Item> {
+        if self.index >= self.len {
+            return None;
+        }
+        let res = self.value_ref.array_get(self.index);
+        self.index += 1;
+        Some(res)
+    }
+
+    fn size_hint(&self) -> (usize, Option<usize>) {
+        let remaining = self.len - self.index;
+        (remaining, Some(remaining))
+    }
+}
+
+impl<'a> ExactSizeIterator for ArrayIter<'a> {}
+
+pub struct ObjectIter<'a> {
+    value_ref: ValueRef<'a>,
+    index: usize,
+    len: usize,
+}
+
+impl<'a> Iterator for ObjectIter<'a> {
+    type Item = Result<(&'a str, ValueRef<'a>)>;
+
+    fn next(&mut self) -> Option<Self::Item> {
+        if self.index >= self.len {
+            return None;
+        }
+        let res = self.value_ref.object_get_entry_at(self.index);
+        self.index += 1;
+        Some(res)
+    }
+
+    fn size_hint(&self) -> (usize, Option<usize>) {
+        let remaining = self.len - self.index;
+        (remaining, Some(remaining))
+    }
+}
+
+impl<'a> ExactSizeIterator for ObjectIter<'a> {}

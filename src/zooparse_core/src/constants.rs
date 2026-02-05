@@ -2,7 +2,7 @@ pub const MAGIC: [u8; 8] = [0x5A, 0x4F, 0x4F, 0x01, 0x0D, 0x0A, 0x00, 0x00];
 pub const VERSION: u32 = 1;
 pub const HEADER_SIZE: usize = 64;
 pub const FOOTER_SIZE: usize = 64;
-pub const ALIGNMENT: usize = 8;
+pub const ALIGNMENT: usize = 64;
 
 pub const MAX_STRING_LENGTH: u64 = u32::MAX as u64;
 pub const MAX_BINARY_LENGTH: u64 = u32::MAX as u64;

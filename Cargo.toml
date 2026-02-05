@@ -9,7 +9,7 @@ path = "src/zooparse_core/src/lib.rs"
 crate-type = ["cdylib", "rlib"]
 
 [dependencies]
-pyo3 = { version = "0.24", features = ["extension-module", "abi3-py310"] }
+pyo3 = { version = "0.24", features = ["extension-module"] }
 xxhash-rust = { version = "0.8", features = ["xxh64"] }
 memmap2 = "0.9"
 thiserror = "2.0"

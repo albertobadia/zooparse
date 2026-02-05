@@ -11,6 +11,8 @@ pub use self::types::{
     IterType, PyPackedF32, PyPackedF64, PyPackedI8, PyPackedI16, PyPackedI32, PyPackedI64,
     PyPackedU8, PyPackedU16, PyPackedU32, PyPackedU64, PySmallArray, PyValueRefIter,
 };
+use std::ffi::CString;
+use std::os::raw::{c_char, c_int, c_void};
 
 #[pyclass]
 pub struct PyValueRef {
@@ -549,5 +551,103 @@ impl PyValueRef {
         }
 
         Ok(false)
+    }
+
+    unsafe fn __getbuffer__(
+        slf: PyRef<'_, Self>,
+        view: *mut pyo3::ffi::Py_buffer,
+        flags: c_int,
+    ) -> PyResult<()> {
+        let py = slf.py();
+        let value_ref = ValueRef::new(&slf.reader, slf.offset);
+        let tag = value_ref.tag()?;
+
+        let (data_ptr, item_count, item_size, format) = match tag {
+            ZooType::Binary => {
+                let bytes = value_ref.as_binary()?;
+                (bytes.as_ptr(), bytes.len(), 1usize, "B")
+            }
+            _ if tag.is_packed() => {
+                let start = (slf.offset + 16) as usize;
+                let len = value_ref.packed_len_unchecked();
+                let ptr = unsafe { slf.reader.bytes().as_ptr().add(start) };
+                let (size, fmt) = match tag {
+                    ZooType::PackedU8 => (1, "B"),
+                    ZooType::PackedU16 => (2, "H"),
+                    ZooType::PackedU32 => (4, "I"),
+                    ZooType::PackedU64 => (8, "Q"),
+                    ZooType::PackedI8 => (1, "b"),
+                    ZooType::PackedI16 => (2, "h"),
+                    ZooType::PackedI32 => (4, "i"),
+                    ZooType::PackedI64 => (8, "q"),
+                    ZooType::PackedF32 => (4, "f"),
+                    ZooType::PackedF64 => (8, "d"),
+                    _ => unreachable!(),
+                };
+                (ptr, len, size, fmt)
+            }
+            _ => {
+                return Err(PyRuntimeError::new_err(
+                    "Buffer protocol only supported for Binary and Packed arrays",
+                ));
+            }
+        };
+
+        if view.is_null() {
+            return Err(PyRuntimeError::new_err("View is null"));
+        }
+
+        unsafe {
+            let obj = slf.into_pyobject(py)?;
+            (*view).obj = pyo3::Bound::as_ptr(&obj.into_any());
+            pyo3::ffi::Py_XINCREF((*view).obj);
+
+            (*view).buf = data_ptr as *mut c_void;
+            (*view).len = (item_count * item_size) as isize;
+            (*view).readonly = 1;
+            (*view).itemsize = item_size as isize;
+
+            if (flags & pyo3::ffi::PyBUF_FORMAT) == pyo3::ffi::PyBUF_FORMAT {
+                let msg = CString::new(format).unwrap();
+                (*view).format = msg.into_raw() as *mut c_char;
+            } else {
+                (*view).format = std::ptr::null_mut();
+            }
+
+            if (flags & pyo3::ffi::PyBUF_ND) == pyo3::ffi::PyBUF_ND {
+                (*view).ndim = 1;
+                (*view).shape = Box::into_raw(Box::new(item_count as isize));
+                if (flags & pyo3::ffi::PyBUF_STRIDES) == pyo3::ffi::PyBUF_STRIDES {
+                    (*view).strides = Box::into_raw(Box::new(item_size as isize));
+                } else {
+                    (*view).strides = std::ptr::null_mut();
+                }
+            } else {
+                (*view).ndim = 0;
+                (*view).shape = std::ptr::null_mut();
+                (*view).strides = std::ptr::null_mut();
+            }
+
+            (*view).suboffsets = std::ptr::null_mut();
+            (*view).internal = std::ptr::null_mut();
+        }
+
+        Ok(())
+    }
+
+    unsafe fn __releasebuffer__(&self, view: *mut pyo3::ffi::Py_buffer) {
+        if !view.is_null() {
+            unsafe {
+                if !(*view).format.is_null() {
+                    let _ = CString::from_raw((*view).format);
+                }
+                if !(*view).shape.is_null() {
+                    let _ = Box::from_raw((*view).shape);
+                }
+                if !(*view).strides.is_null() {
+                    let _ = Box::from_raw((*view).strides);
+                }
+            }
+        }
     }
 }

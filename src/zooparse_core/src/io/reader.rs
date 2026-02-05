@@ -1,6 +1,10 @@
 use std::fs::File;
 use std::path::Path;
 
+use std::num::NonZeroUsize;
+use std::sync::Mutex;
+
+use lru::LruCache;
 use memmap2::Mmap;
 
 use crate::constants::{FOOTER_SIZE, HEADER_SIZE};
@@ -14,6 +18,7 @@ pub struct ZooReader {
     header: FileHeader,
     footer: FileFooter,
     footer_offset: u64,
+    pub(crate) node_cache: Mutex<LruCache<(u64, u64), u64>>,
 }
 
 impl ZooReader {
@@ -36,6 +41,7 @@ impl ZooReader {
             header,
             footer,
             footer_offset,
+            node_cache: Mutex::new(LruCache::new(NonZeroUsize::new(4096).unwrap())),
         })
     }
 
@@ -118,6 +124,17 @@ impl ZooReader {
 
     pub fn preload(&self) -> Result<()> {
         self.mmap.advise(memmap2::Advice::WillNeed)?;
+        Ok(())
+    }
+
+    pub fn advise(&self, offset: u64, len: usize, advice: memmap2::Advice) -> Result<()> {
+        if (offset as usize + len) > self.mmap.len() {
+            return Err(ZooError::OffsetOutOfBounds(
+                offset + len as u64,
+                self.mmap.len() as u64,
+            ));
+        }
+        self.mmap.advise_range(advice, offset as usize, len)?;
         Ok(())
     }
 }

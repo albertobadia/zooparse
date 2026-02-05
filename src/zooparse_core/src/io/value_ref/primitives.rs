@@ -157,7 +157,7 @@ impl<'a> ValueRef<'a> {
         if end > bytes.len() {
             return Err(ZooError::OutOfBounds(end, bytes.len()));
         }
-        std::str::from_utf8(&bytes[start..end]).map_err(|_| ZooError::InvalidUtf8(self.offset))
+        unsafe { Ok(std::str::from_utf8_unchecked(&bytes[start..end])) }
     }
 
     pub fn as_binary(&self) -> Result<&'a [u8]> {

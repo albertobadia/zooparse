@@ -116,6 +116,7 @@ impl<'a> ValueRef<'a> {
         }
     }
 
+    #[allow(clippy::uninit_vec)]
     pub(crate) fn read_packed<T: Copy + Default + ByteConvertible>(
         &self,
         item_size: usize,
@@ -138,15 +139,36 @@ impl<'a> ValueRef<'a> {
         }
 
         let mut result = Vec::with_capacity(count);
-        for i in 0..count {
-            let offset = start + (i * item_size);
-            let chunk = &bytes[offset..offset + item_size];
-            result.push(T::from_le_bytes(chunk)?);
+
+        #[cfg(target_endian = "little")]
+        {
+            unsafe {
+                // SAFETY: We immediately fill the uninitialized memory with copy_nonoverlapping.
+                // This is a high-performance path to avoid double initialization.
+                #[allow(clippy::uninit_vec)]
+                result.set_len(count);
+                std::ptr::copy_nonoverlapping(
+                    bytes.as_ptr().add(start),
+                    result.as_mut_ptr() as *mut u8,
+                    total,
+                );
+            }
         }
+
+        #[cfg(not(target_endian = "little"))]
+        {
+            for i in 0..count {
+                let offset = start + (i * item_size);
+                let chunk = &bytes[offset..offset + item_size];
+                result.push(T::from_le_bytes(chunk)?);
+            }
+        }
+
         Ok(result)
     }
 }
 
+#[allow(dead_code)]
 pub(crate) trait ByteConvertible {
     fn from_le_bytes(bytes: &[u8]) -> Result<Self>
     where
