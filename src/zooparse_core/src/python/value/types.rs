@@ -1,11 +1,11 @@
 use crate::python::conversion::{extract_value, zoo_value_to_python};
-use crate::{ValueRef, ZooReader, ZooType};
+use crate::python::io::PyZooReader;
+use crate::{ValueRef, ZooType};
 use pyo3::exceptions::PyRuntimeError;
 use pyo3::prelude::*;
 use pyo3::types::PyString;
 use std::ffi::CString;
 use std::os::raw::{c_char, c_int, c_void};
-use std::sync::Arc;
 
 #[derive(Clone, Copy, PartialEq)]
 pub enum IterType {
@@ -16,7 +16,7 @@ pub enum IterType {
 
 #[pyclass]
 pub struct PyValueRefIter {
-    pub(crate) reader: Arc<ZooReader>,
+    pub(crate) reader: Py<PyZooReader>,
     pub(crate) offset: u64,
     pub(crate) index: u64, // local index 0..length
     pub(crate) length: u64,
@@ -28,7 +28,7 @@ pub struct PyValueRefIter {
 
 impl PyValueRefIter {
     pub fn new(
-        reader: Arc<ZooReader>,
+        reader: Py<PyZooReader>,
         offset: u64,
         length: u64,
         tag: ZooType,
@@ -47,7 +47,7 @@ impl PyValueRefIter {
     }
 
     pub fn with_range(
-        reader: Arc<ZooReader>,
+        reader: Py<PyZooReader>,
         offset: u64,
         length: u64,
         start: u64,
@@ -76,18 +76,19 @@ impl PyValueRefIter {
         }
 
         let real_idx = (self.start as i64 + self.index as i64 * self.step) as usize;
-        let reader = &*self.reader;
+        let reader_py = self.reader.borrow(py);
+        let reader = &*reader_py.inner;
         let value_ref = ValueRef::new(reader, self.offset);
 
         let item = match self.tag {
             ZooType::Array => {
-                let item_off = self.read_u64_at(self.offset + 16 + (real_idx as u64 * 8))?;
+                let item_off = self.read_u64_at(py, self.offset + 16 + (real_idx as u64 * 8))?;
                 let item_ref = ValueRef::new(reader, item_off);
-                extract_value(py, self.reader.clone(), item_ref)?
+                extract_value(py, self.reader.clone_ref(py), item_ref)?
             }
             ZooType::BigList => {
                 let item_ref = value_ref.biglist_get(real_idx as u64)?;
-                extract_value(py, self.reader.clone(), item_ref)?
+                extract_value(py, self.reader.clone_ref(py), item_ref)?
             }
             ZooType::Object => match self.iter_type {
                 IterType::Keys => {
@@ -96,12 +97,12 @@ impl PyValueRefIter {
                 }
                 IterType::Values => {
                     let (_, val_ref) = value_ref.object_get_entry_at(real_idx)?;
-                    extract_value(py, self.reader.clone(), val_ref)?
+                    extract_value(py, self.reader.clone_ref(py), val_ref)?
                 }
                 IterType::Items => {
                     let (key, val_ref) = value_ref.object_get_entry_at(real_idx)?;
                     let key_py = PyString::new(py, key).into_any();
-                    let val_py = extract_value(py, self.reader.clone(), val_ref)?;
+                    let val_py = extract_value(py, self.reader.clone_ref(py), val_ref)?;
                     (key_py, val_py).into_pyobject(py)?.into_any().unbind()
                 }
             },
@@ -122,8 +123,9 @@ impl PyValueRefIter {
 }
 
 impl PyValueRefIter {
-    fn read_u64_at(&self, offset: u64) -> crate::error::Result<u64> {
-        let reader = &*self.reader;
+    fn read_u64_at(&self, py: Python<'_>, offset: u64) -> crate::error::Result<u64> {
+        let reader_py = self.reader.borrow(py);
+        let reader = &*reader_py.inner;
         let bytes = reader.bytes();
         if offset + 8 > bytes.len() as u64 {
             return Err(crate::error::ZooError::OffsetOutOfBounds(
@@ -179,7 +181,7 @@ impl PySmallArray {
 
 #[pyclass]
 pub struct PyZooSlice {
-    pub(crate) reader: Arc<ZooReader>,
+    pub(crate) reader: Py<PyZooReader>,
     pub(crate) offset: u64,
     pub(crate) tag: ZooType,
     pub(crate) start: usize,
@@ -213,18 +215,18 @@ impl PyZooSlice {
         };
 
         let real_idx = (self.start as isize + idx as isize * self.step) as usize;
-        let reader_arc = self.reader.clone();
-        let reader = &*reader_arc;
+        let reader_py = self.reader.borrow(py);
+        let reader = &*reader_py.inner;
         let value_ref = ValueRef::new(reader, self.offset);
 
         let item = match self.tag {
             ZooType::Array => {
                 let item_ref = value_ref.array_get(real_idx)?;
-                extract_value(py, reader_arc.clone(), item_ref)?
+                extract_value(py, self.reader.clone_ref(py), item_ref)?
             }
             ZooType::BigList => {
                 let item_ref = value_ref.biglist_get(real_idx as u64)?;
-                extract_value(py, reader_arc.clone(), item_ref)?
+                extract_value(py, self.reader.clone_ref(py), item_ref)?
             }
             _ if self.tag.is_packed() => {
                 let val = value_ref.packed_get(real_idx)?;
@@ -235,9 +237,9 @@ impl PyZooSlice {
         Ok(item)
     }
 
-    fn __iter__(slf: PyRef<'_, Self>) -> PyValueRefIter {
+    fn __iter__(slf: PyRef<'_, Self>, py: Python<'_>) -> PyValueRefIter {
         PyValueRefIter::with_range(
-            slf.reader.clone(),
+            slf.reader.clone_ref(py),
             slf.offset,
             slf.slice_len as u64,
             slf.start as u64,
@@ -261,29 +263,33 @@ impl PyZooSlice {
     ) -> PyResult<()> {
         let py = slf.py();
 
-        if !slf.tag.is_packed() {
-            return Err(PyRuntimeError::new_err(
-                "Buffer protocol only supported for Packed array slices",
-            ));
-        }
+        let (item_size, format, data_ptr) = {
+            if !slf.tag.is_packed() {
+                return Err(PyRuntimeError::new_err(
+                    "Buffer protocol only supported for Packed array slices",
+                ));
+            }
 
-        let (item_size, format) = match slf.tag {
-            ZooType::PackedU8 => (1, "B"),
-            ZooType::PackedU16 => (2, "H"),
-            ZooType::PackedU32 => (4, "I"),
-            ZooType::PackedU64 => (8, "Q"),
-            ZooType::PackedI8 => (1, "b"),
-            ZooType::PackedI16 => (2, "h"),
-            ZooType::PackedI32 => (4, "i"),
-            ZooType::PackedI64 => (8, "q"),
-            ZooType::PackedF32 => (4, "f"),
-            ZooType::PackedF64 => (8, "d"),
-            _ => unreachable!(),
+            let (item_size, format) = match slf.tag {
+                ZooType::PackedU8 => (1, "B"),
+                ZooType::PackedU16 => (2, "H"),
+                ZooType::PackedU32 => (4, "I"),
+                ZooType::PackedU64 => (8, "Q"),
+                ZooType::PackedI8 => (1, "b"),
+                ZooType::PackedI16 => (2, "h"),
+                ZooType::PackedI32 => (4, "i"),
+                ZooType::PackedI64 => (8, "q"),
+                ZooType::PackedF32 => (4, "f"),
+                ZooType::PackedF64 => (8, "d"),
+                _ => unreachable!(),
+            };
+
+            let start_pos = (slf.offset + 16 + (slf.start as u64 * item_size as u64)) as usize;
+            let reader_py = slf.reader.borrow(py);
+            let reader = &*reader_py.inner;
+            let ptr = unsafe { reader.bytes().as_ptr().add(start_pos) };
+            (item_size, format, ptr)
         };
-
-        let start_pos = (slf.offset + 16 + (slf.start as u64 * item_size as u64)) as usize;
-        let reader = &*slf.reader;
-        let data_ptr = unsafe { reader.bytes().as_ptr().add(start_pos) };
 
         if view.is_null() {
             return Err(PyRuntimeError::new_err("View is null"));
@@ -324,7 +330,7 @@ impl PyZooSlice {
             (*view).suboffsets = std::ptr::null_mut();
 
             let obj = slf.into_pyobject(py)?;
-            (*view).obj = pyo3::Bound::as_ptr(&obj.into_any());
+            (*view).obj = obj.as_ptr();
             pyo3::ffi::Py_XINCREF((*view).obj);
         }
 

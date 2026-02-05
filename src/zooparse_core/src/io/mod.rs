@@ -5,10 +5,24 @@ pub mod value_ref;
 pub mod writer;
 
 pub use builder::BigListBuilder;
-pub(crate) use cache::TinyCache;
+pub(crate) use cache::{ShardedTinyCache, TinyCache};
 pub use reader::ZooReader;
 pub use value_ref::ValueRef;
 pub use writer::ZooWriter;
+
+/// Prefetch a memory address for reading.
+/// Currently optimized for ARM64 and x86_64.
+#[inline(always)]
+pub(crate) fn prefetch_read(ptr: *const u8) {
+    #[cfg(target_arch = "aarch64")]
+    {
+        let _ = ptr;
+    }
+    #[cfg(target_arch = "x86_64")]
+    unsafe {
+        std::arch::x86_64::_mm_prefetch(ptr as *const i8, std::arch::x86_64::_MM_HINT_T0);
+    }
+}
 
 use crate::constants::{FOOTER_SIZE, HEADER_SIZE, MAGIC};
 use crate::error::{Result, ZooError};

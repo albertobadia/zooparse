@@ -1,9 +1,9 @@
 use crate::python::conversion::{extract_value, zoo_value_to_python};
-use crate::{ValueRef, ZooError, ZooReader, ZooType};
+use crate::python::io::PyZooReader;
+use crate::{ValueRef, ZooError, ZooType};
 use pyo3::exceptions::{PyIndexError, PyKeyError, PyRuntimeError};
 use pyo3::prelude::*;
 use pyo3::types::{PyAny, PyDict, PyList, PySlice};
-use std::sync::Arc;
 
 pub(crate) mod types;
 
@@ -16,7 +16,7 @@ use std::os::raw::{c_char, c_int, c_void};
 
 #[pyclass]
 pub struct PyValueRef {
-    pub(crate) reader: Arc<ZooReader>,
+    pub(crate) reader: Py<PyZooReader>,
     pub(crate) offset: u64,
 }
 
@@ -26,7 +26,8 @@ impl PyValueRef {
         py: Python<'_>,
         tag: Option<ZooType>,
     ) -> PyResult<PyObject> {
-        let reader = &*self.reader;
+        let reader_py = self.reader.borrow(py);
+        let reader = &*reader_py.inner;
         let value_ref = ValueRef::new(reader, self.offset);
         let zoo_value = if let Some(t) = tag {
             value_ref.convert_with_depth_tagged(0, t)?
@@ -39,8 +40,9 @@ impl PyValueRef {
 
 #[pymethods]
 impl PyValueRef {
-    fn __repr__(&self, _py: Python<'_>) -> PyResult<String> {
-        let reader = &*self.reader;
+    fn __repr__(&self, py: Python<'_>) -> PyResult<String> {
+        let reader_py = self.reader.borrow(py);
+        let reader = &*reader_py.inner;
         let value_ref = ValueRef::new(reader, self.offset);
         let tag = value_ref.tag()?;
 
@@ -57,14 +59,15 @@ impl PyValueRef {
                 value_ref.packed_len()?
             )),
             _ => {
-                let val = self.to_python(_py)?;
-                Ok(format!("<ZooRef {}>", val.bind(_py).repr()?))
+                let val = self.to_python(py)?;
+                Ok(format!("<ZooRef {}>", val.bind(py).repr()?))
             }
         }
     }
 
-    fn __str__(&self, _py: Python<'_>) -> PyResult<String> {
-        let reader = &*self.reader;
+    fn __str__(&self, py: Python<'_>) -> PyResult<String> {
+        let reader_py = self.reader.borrow(py);
+        let reader = &*reader_py.inner;
         let value_ref = ValueRef::new(reader, self.offset);
         let tag = value_ref.tag()?;
 
@@ -77,8 +80,8 @@ impl PyValueRef {
             }
             _ if tag.is_packed() => Ok(format!("{:?}(len={})", tag, value_ref.packed_len()?)),
             _ => {
-                let val = self.to_python(_py)?;
-                Ok(val.bind(_py).str()?.to_string())
+                let val = self.to_python(py)?;
+                Ok(val.bind(py).str()?.to_string())
             }
         }
     }
@@ -89,7 +92,8 @@ impl PyValueRef {
     }
 
     fn __bool__(&self, py: Python<'_>) -> PyResult<bool> {
-        let reader = &*self.reader;
+        let reader_py = self.reader.borrow(py);
+        let reader = &*reader_py.inner;
         let value_ref = ValueRef::new(reader, self.offset);
         let tag = value_ref.tag()?;
 
@@ -135,8 +139,8 @@ impl PyValueRef {
     }
 
     fn __getitem__(&self, key: &Bound<'_, PyAny>, py: Python<'_>) -> PyResult<PyObject> {
-        let reader_arc = self.reader.clone();
-        let reader = &*reader_arc;
+        let reader_py = self.reader.borrow(py);
+        let reader = &*reader_py.inner;
         let value_ref = ValueRef::new(reader, self.offset);
         let tag = value_ref.tag()?;
 
@@ -160,7 +164,7 @@ impl PyValueRef {
             .max(0) as usize;
 
             return Ok(PyZooSlice {
-                reader: reader_arc.clone(),
+                reader: self.reader.clone_ref(py),
                 offset: self.offset,
                 tag,
                 start: indices.start as usize,
@@ -184,14 +188,14 @@ impl PyValueRef {
                     }
                     _ => e.into(),
                 })?;
-                extract_value(py, reader_arc.clone(), item_ref)
+                extract_value(py, self.reader.clone_ref(py), item_ref)
             }
             ZooType::Object => {
                 let key_str = key
                     .extract::<String>()
                     .map_err(|_| PyKeyError::new_err("Object key must be a string"))?;
                 match value_ref.object_get(&key_str)? {
-                    Some(item_ref) => extract_value(py, reader_arc.clone(), item_ref),
+                    Some(item_ref) => extract_value(py, self.reader.clone_ref(py), item_ref),
                     None => Err(PyKeyError::new_err(key_str)),
                 }
             }
@@ -225,9 +229,9 @@ impl PyValueRef {
         bound.contains(key)
     }
 
-    pub fn get_value_ref(&self, key: String) -> PyResult<PyObject> {
-        let reader_arc = self.reader.clone();
-        let reader = &*reader_arc;
+    pub fn get_value_ref(&self, key: String, py: Python<'_>) -> PyResult<PyObject> {
+        let reader_py = self.reader.borrow(py);
+        let reader = &*reader_py.inner;
         let value_ref = ValueRef::new(reader, self.offset);
         if value_ref.tag()? != ZooType::Object {
             return Err(PyRuntimeError::new_err("Value is not an Object"));
@@ -236,10 +240,10 @@ impl PyValueRef {
         match value_ref.object_get(&key)? {
             Some(item_ref) => {
                 let py_ref = PyValueRef {
-                    reader: reader_arc.clone(),
+                    reader: self.reader.clone_ref(py),
                     offset: item_ref.offset(),
                 };
-                Python::with_gil(|py| Ok(py_ref.into_pyobject(py)?.into_any().unbind()))
+                Ok(py_ref.into_pyobject(py)?.into_any().unbind())
             }
             None => Err(PyKeyError::new_err(key)),
         }
@@ -247,21 +251,22 @@ impl PyValueRef {
 
     #[pyo3(signature = (key, default=None))]
     fn get(&self, key: String, default: Option<PyObject>, py: Python<'_>) -> PyResult<PyObject> {
-        let reader_arc = self.reader.clone();
-        let reader = &*reader_arc;
+        let reader_py = self.reader.borrow(py);
+        let reader = &*reader_py.inner;
         let value_ref = ValueRef::new(reader, self.offset);
         if value_ref.tag()? != ZooType::Object {
             return Err(PyRuntimeError::new_err("Value is not an Object"));
         }
 
         match value_ref.object_get(&key)? {
-            Some(item_ref) => extract_value(py, reader_arc.clone(), item_ref),
+            Some(item_ref) => extract_value(py, self.reader.clone_ref(py), item_ref),
             None => Ok(default.unwrap_or_else(|| py.None())),
         }
     }
 
     fn items(&self, py: Python<'_>) -> PyResult<PyObject> {
-        let reader = &*self.reader;
+        let reader_py = self.reader.borrow(py);
+        let reader = &*reader_py.inner;
         let value_ref = ValueRef::new(reader, self.offset);
         let tag = value_ref.tag()?;
         if tag != ZooType::Object {
@@ -270,7 +275,7 @@ impl PyValueRef {
 
         let length = value_ref.object_len()? as u64;
         Ok(PyValueRefIter::new(
-            self.reader.clone(),
+            self.reader.clone_ref(py),
             self.offset,
             length,
             tag,
@@ -282,7 +287,8 @@ impl PyValueRef {
     }
 
     fn values(&self, py: Python<'_>) -> PyResult<PyObject> {
-        let reader = &*self.reader;
+        let reader_py = self.reader.borrow(py);
+        let reader = &*reader_py.inner;
         let value_ref = ValueRef::new(reader, self.offset);
         let tag = value_ref.tag()?;
         if tag != ZooType::Object {
@@ -291,7 +297,7 @@ impl PyValueRef {
 
         let length = value_ref.object_len()? as u64;
         Ok(PyValueRefIter::new(
-            self.reader.clone(),
+            self.reader.clone_ref(py),
             self.offset,
             length,
             tag,
@@ -302,8 +308,9 @@ impl PyValueRef {
         .unbind())
     }
 
-    fn __len__(&self) -> PyResult<usize> {
-        let reader = &*self.reader;
+    fn __len__(&self, py: Python<'_>) -> PyResult<usize> {
+        let reader_py = self.reader.borrow(py);
+        let reader = &*reader_py.inner;
         let value_ref = ValueRef::new(reader, self.offset);
         let tag = value_ref.tag()?;
 
@@ -330,27 +337,31 @@ impl PyValueRef {
         }
     }
 
-    fn is_array(&self) -> PyResult<bool> {
-        let reader = &*self.reader;
+    fn is_array(&self, py: Python<'_>) -> PyResult<bool> {
+        let reader_py = self.reader.borrow(py);
+        let reader = &*reader_py.inner;
         let value_ref = ValueRef::new(reader, self.offset);
         let tag = value_ref.tag()?;
         Ok(tag == ZooType::Array || tag.is_packed())
     }
 
-    fn is_object(&self) -> PyResult<bool> {
-        let reader = &*self.reader;
+    fn is_object(&self, py: Python<'_>) -> PyResult<bool> {
+        let reader_py = self.reader.borrow(py);
+        let reader = &*reader_py.inner;
         let value_ref = ValueRef::new(reader, self.offset);
         Ok(value_ref.tag()? == ZooType::Object)
     }
 
-    fn is_biglist(&self) -> PyResult<bool> {
-        let reader = &*self.reader;
+    fn is_biglist(&self, py: Python<'_>) -> PyResult<bool> {
+        let reader_py = self.reader.borrow(py);
+        let reader = &*reader_py.inner;
         let value_ref = ValueRef::new(reader, self.offset);
         Ok(value_ref.tag()? == ZooType::BigList)
     }
 
-    fn biglist_meta(&self) -> PyResult<PyObject> {
-        let reader = &*self.reader;
+    fn biglist_meta(&self, py: Python<'_>) -> PyResult<PyObject> {
+        let reader_py = self.reader.borrow(py);
+        let reader = &*reader_py.inner;
         let value_ref = ValueRef::new(reader, self.offset);
         let (ps, h, l, tr) = value_ref.biglist_meta()?;
         Python::with_gil(|py| {
@@ -364,15 +375,16 @@ impl PyValueRef {
     }
 
     fn biglist_get(&self, index: u64, py: Python<'_>) -> PyResult<PyObject> {
-        let reader_arc = self.reader.clone();
-        let reader = &*reader_arc;
+        let reader_ptr = self.reader.borrow(py);
+        let reader = &*reader_ptr.inner;
         let value_ref = ValueRef::new(reader, self.offset);
         let item_ref = value_ref.biglist_get(index)?;
-        extract_value(py, reader_arc.clone(), item_ref)
+        extract_value(py, self.reader.clone_ref(py), item_ref)
     }
 
-    fn warm_up(&self) -> PyResult<()> {
-        let reader = &*self.reader;
+    fn warm_up(&self, py: Python<'_>) -> PyResult<()> {
+        let reader_py = self.reader.borrow(py);
+        let reader = &*reader_py.inner;
         let value_ref = ValueRef::new(reader, self.offset);
         let tag = value_ref.tag()?;
         if tag == ZooType::BigList {
@@ -382,7 +394,8 @@ impl PyValueRef {
     }
 
     fn keys(&self, py: Python<'_>) -> PyResult<PyObject> {
-        let reader = &*self.reader;
+        let reader_py = self.reader.borrow(py);
+        let reader = &*reader_py.inner;
         let value_ref = ValueRef::new(reader, self.offset);
         let tag = value_ref.tag()?;
         if tag != ZooType::Object {
@@ -391,7 +404,7 @@ impl PyValueRef {
 
         let length = value_ref.object_len()? as u64;
         Ok(PyValueRefIter::new(
-            self.reader.clone(),
+            self.reader.clone_ref(py),
             self.offset,
             length,
             tag,
@@ -403,7 +416,8 @@ impl PyValueRef {
     }
 
     fn __iter__(&self, py: Python<'_>) -> PyResult<PyObject> {
-        let reader = &*self.reader;
+        let reader_py = self.reader.borrow(py);
+        let reader = &*reader_py.inner;
         let value_ref = ValueRef::new(reader, self.offset);
         let tag = value_ref.tag()?;
 
@@ -411,7 +425,7 @@ impl PyValueRef {
             ZooType::Array => {
                 let length = value_ref.array_len()? as u64;
                 Ok(PyValueRefIter::new(
-                    self.reader.clone(),
+                    self.reader.clone_ref(py),
                     self.offset,
                     length,
                     tag,
@@ -424,7 +438,7 @@ impl PyValueRef {
             ZooType::BigList => {
                 let length = value_ref.biglist_meta()?.2;
                 Ok(PyValueRefIter::new(
-                    self.reader.clone(),
+                    self.reader.clone_ref(py),
                     self.offset,
                     length,
                     tag,
@@ -437,7 +451,7 @@ impl PyValueRef {
             _ if tag.is_packed() => {
                 let length = value_ref.packed_len()? as u64;
                 Ok(PyValueRefIter::new(
-                    self.reader.clone(),
+                    self.reader.clone_ref(py),
                     self.offset,
                     length,
                     tag,
@@ -450,7 +464,7 @@ impl PyValueRef {
             ZooType::Object => {
                 let length = value_ref.object_len()? as u64;
                 Ok(PyValueRefIter::new(
-                    self.reader.clone(),
+                    self.reader.clone_ref(py),
                     self.offset,
                     length,
                     tag,
@@ -468,8 +482,8 @@ impl PyValueRef {
     }
 
     fn __eq__(&self, other: &Bound<'_, PyAny>, py: Python<'_>) -> PyResult<bool> {
-        let reader_arc = self.reader.clone();
-        let reader = &*reader_arc;
+        let reader_py = self.reader.borrow(py);
+        let reader = &*reader_py.inner;
         let value_ref = ValueRef::new(reader, self.offset);
         let tag = value_ref.tag()?;
 
@@ -497,9 +511,13 @@ impl PyValueRef {
 
             for i in 0..self_len {
                 let item_self = if tag == ZooType::Array {
-                    extract_value(py, reader_arc.clone(), value_ref.array_get(i as usize)?)?
+                    extract_value(
+                        py,
+                        self.reader.clone_ref(py),
+                        value_ref.array_get(i as usize)?,
+                    )?
                 } else {
-                    extract_value(py, reader_arc.clone(), value_ref.biglist_get(i)?)?
+                    extract_value(py, self.reader.clone_ref(py), value_ref.biglist_get(i)?)?
                 };
                 let item_other = other_list.get_item(i as usize)?;
                 if !item_self.bind(py).eq(item_other)? {
@@ -534,7 +552,7 @@ impl PyValueRef {
 
             for i in 0..self_len {
                 let (key, item_ref) = value_ref.object_get_entry_at(i)?;
-                let item_self = extract_value(py, reader_arc.clone(), item_ref)?;
+                let item_self = extract_value(py, self.reader.clone_ref(py), item_ref)?;
                 let item_other = match other_dict.get_item(key)? {
                     Some(val) => val,
                     None => return Ok(false),
@@ -556,38 +574,41 @@ impl PyValueRef {
     ) -> PyResult<()> {
         let py = slf.py();
 
-        let reader = &*slf.reader;
-        let value_ref = ValueRef::new(reader, slf.offset);
-        let tag = value_ref.tag()?;
+        let (data_ptr, item_count, item_size, format) = {
+            let reader_py = slf.reader.borrow(py);
+            let reader = &*reader_py.inner;
+            let value_ref = ValueRef::new(reader, slf.offset);
+            let tag = value_ref.tag()?;
 
-        let (data_ptr, item_count, item_size, format) = match tag {
-            ZooType::Binary => {
-                let bytes = value_ref.as_binary()?;
-                (bytes.as_ptr(), bytes.len(), 1usize, "B")
-            }
-            _ if tag.is_packed() => {
-                let start = (slf.offset + 16) as usize;
-                let len = value_ref.packed_len_unchecked();
-                let ptr = unsafe { reader.bytes().as_ptr().add(start) };
-                let (size, fmt) = match tag {
-                    ZooType::PackedU8 => (1, "B"),
-                    ZooType::PackedU16 => (2, "H"),
-                    ZooType::PackedU32 => (4, "I"),
-                    ZooType::PackedU64 => (8, "Q"),
-                    ZooType::PackedI8 => (1, "b"),
-                    ZooType::PackedI16 => (2, "h"),
-                    ZooType::PackedI32 => (4, "i"),
-                    ZooType::PackedI64 => (8, "q"),
-                    ZooType::PackedF32 => (4, "f"),
-                    ZooType::PackedF64 => (8, "d"),
-                    _ => unreachable!(),
-                };
-                (ptr, len, size, fmt)
-            }
-            _ => {
-                return Err(PyRuntimeError::new_err(
-                    "Buffer protocol only supported for Binary and Packed arrays",
-                ));
+            match tag {
+                ZooType::Binary => {
+                    let bytes = value_ref.as_binary()?;
+                    (bytes.as_ptr(), bytes.len(), 1usize, "B")
+                }
+                _ if tag.is_packed() => {
+                    let start = (slf.offset + 16) as usize;
+                    let len = value_ref.packed_len_unchecked();
+                    let ptr = unsafe { reader.bytes().as_ptr().add(start) };
+                    let (size, fmt) = match tag {
+                        ZooType::PackedU8 => (1, "B"),
+                        ZooType::PackedU16 => (2, "H"),
+                        ZooType::PackedU32 => (4, "I"),
+                        ZooType::PackedU64 => (8, "Q"),
+                        ZooType::PackedI8 => (1, "b"),
+                        ZooType::PackedI16 => (2, "h"),
+                        ZooType::PackedI32 => (4, "i"),
+                        ZooType::PackedI64 => (8, "q"),
+                        ZooType::PackedF32 => (4, "f"),
+                        ZooType::PackedF64 => (8, "d"),
+                        _ => unreachable!(),
+                    };
+                    (ptr, len, size, fmt)
+                }
+                _ => {
+                    return Err(PyRuntimeError::new_err(
+                        "Buffer protocol only supported for Binary and Packed arrays",
+                    ));
+                }
             }
         };
 

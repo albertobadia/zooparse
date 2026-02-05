@@ -24,12 +24,22 @@ impl<'a> ValueRef<'a> {
     }
 
     pub fn tag(&self) -> Result<ZooType> {
+        if let Some(tag) = self.reader.tag_cache.get(&self.offset) {
+            return Ok(tag);
+        }
+
         let bytes = self.reader.bytes();
         let off = self.offset as usize;
         if off >= bytes.len() {
             return Err(ZooError::OffsetOutOfBounds(self.offset, bytes.len() as u64));
         }
-        ZooType::from_u8(bytes[off]).ok_or(ZooError::InvalidTag(bytes[off]))
+
+        // Prefetch the tag and the next few bytes (length/offset)
+        crate::io::prefetch_read(unsafe { bytes.as_ptr().add(off) });
+
+        let tag = ZooType::from_u8(bytes[off]).ok_or(ZooError::InvalidTag(bytes[off]))?;
+        self.reader.tag_cache.put(self.offset, tag);
+        Ok(tag)
     }
 
     pub(crate) fn read_u64_at(&self, offset: u64) -> Result<u64> {

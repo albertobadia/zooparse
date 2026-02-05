@@ -1,15 +1,14 @@
-use super::value::{
+use crate::ValueRef;
+use crate::ZooType;
+use crate::ZooValue;
+use crate::python::io::PyZooReader;
+use crate::python::value::{
     PyPackedF32, PyPackedF64, PyPackedI8, PyPackedI16, PyPackedI32, PyPackedI64, PyPackedU8,
     PyPackedU16, PyPackedU32, PyPackedU64, PySmallArray, PyValueRef,
 };
-use crate::ValueRef;
-use crate::ZooReader;
-use crate::ZooType;
-use crate::ZooValue;
 use pyo3::exceptions::{PyRuntimeError, PyValueError};
 use pyo3::prelude::*;
 use pyo3::types::{PyBytes, PyDict, PyList, PyString};
-use std::sync::Arc;
 
 pub fn zoo_value_to_python(py: Python<'_>, value: ZooValue) -> PyResult<PyObject> {
     match value {
@@ -165,6 +164,7 @@ fn write_python_to_zoo_with_depth(
     try_write_packed!(
         PyPackedU8 => write_packed_u8,
         PyPackedU16 => write_packed_u16,
+        PyPackedU16 => write_packed_u16,
         PyPackedU32 => write_packed_u32,
         PyPackedU64 => write_packed_u64,
         PyPackedI8 => write_packed_i8,
@@ -198,6 +198,7 @@ fn write_python_to_zoo_with_depth(
 
 pub(crate) fn direct_value_ref_to_python(
     py: Python<'_>,
+    reader_py: Py<PyZooReader>,
     value_ref: ValueRef<'_>,
     tag: ZooType,
 ) -> PyResult<PyObject> {
@@ -270,8 +271,22 @@ pub(crate) fn direct_value_ref_to_python(
             .into_any()
             .unbind()),
         ZooType::String => {
+            let offset = value_ref.offset();
+            if let Some(py_str) = reader_py
+                .borrow(py)
+                .py_string_cache
+                .get_entry(&offset, |v| v.clone_ref(py))
+            {
+                return Ok(py_str);
+            }
+
             let s = value_ref.as_str_unchecked()?;
-            Ok(PyString::new(py, s).into_any().unbind())
+            let py_str = PyString::new(py, s).into_any().unbind();
+            reader_py
+                .borrow(py)
+                .py_string_cache
+                .put(offset, py_str.clone_ref(py));
+            Ok(py_str)
         }
         ZooType::Binary => {
             let b = value_ref.as_binary_unchecked()?;
@@ -286,33 +301,33 @@ pub(crate) fn direct_value_ref_to_python(
 
 pub fn extract_value(
     py: Python<'_>,
-    reader_handle: Arc<ZooReader>,
+    reader_py: Py<PyZooReader>,
     value_ref: ValueRef<'_>,
 ) -> PyResult<PyObject> {
     let tag = value_ref.tag()?;
-    extract_value_with_tag(py, reader_handle, value_ref, tag)
+    extract_value_with_tag(py, reader_py, value_ref, tag)
 }
 
 pub(crate) fn extract_value_with_tag(
     py: Python<'_>,
-    reader_handle: Arc<ZooReader>,
+    reader_py: Py<PyZooReader>,
     value_ref: ValueRef<'_>,
     tag: ZooType,
 ) -> PyResult<PyObject> {
     if tag.is_primitive() || tag == ZooType::String || tag == ZooType::Binary {
-        return direct_value_ref_to_python(py, value_ref, tag);
+        return direct_value_ref_to_python(py, reader_py, value_ref, tag);
     }
 
     if tag.is_compressed() {
         let py_ref = PyValueRef {
-            reader: reader_handle,
+            reader: reader_py,
             offset: value_ref.offset(),
         };
         return py_ref.to_python_with_tag(py, Some(tag));
     }
 
     let py_ref = PyValueRef {
-        reader: reader_handle,
+        reader: reader_py,
         offset: value_ref.offset(),
     };
     Ok(py_ref.into_pyobject(py)?.into_any().unbind())

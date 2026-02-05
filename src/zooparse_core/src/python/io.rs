@@ -45,6 +45,7 @@ impl From<ZooError> for PyErr {
 #[pyclass]
 pub struct PyZooReader {
     pub(crate) inner: Arc<ZooReader>,
+    pub(crate) py_string_cache: crate::io::ShardedTinyCache<u64, PyObject, 1024, 16>,
 }
 
 #[pymethods]
@@ -54,6 +55,7 @@ impl PyZooReader {
         let reader = ZooReader::open(path)?;
         Ok(Self {
             inner: Arc::new(reader),
+            py_string_cache: crate::io::ShardedTinyCache::new(),
         })
     }
 
@@ -63,30 +65,25 @@ impl PyZooReader {
     }
 
     #[getter]
-    fn root(&self) -> PyResult<PyObject> {
-        let root_off = self.inner.root().offset();
-
-        Python::with_gil(|py| {
-            let val_ref = PyValueRef {
-                reader: self.inner.clone(),
-                offset: root_off,
-            };
-            Ok(val_ref.into_pyobject(py)?.into_any().unbind())
-        })
+    fn root(slf: PyRef<'_, Self>, py: Python<'_>) -> PyResult<PyObject> {
+        let root_off = slf.inner.root().offset();
+        let val_ref = PyValueRef {
+            reader: slf.into_pyobject(py)?.unbind(),
+            offset: root_off,
+        };
+        Ok(val_ref.into_pyobject(py)?.into_any().unbind())
     }
 
     fn has_trailing_garbage(&self) -> PyResult<bool> {
         Ok(self.inner.has_trailing_garbage())
     }
 
-    fn get_value_at(&self, offset: u64) -> PyResult<PyObject> {
-        Python::with_gil(|py| {
-            let val_ref = PyValueRef {
-                reader: self.inner.clone(),
-                offset,
-            };
-            Ok(val_ref.into_pyobject(py)?.into_any().unbind())
-        })
+    fn get_value_at(slf: PyRef<'_, Self>, py: Python<'_>, offset: u64) -> PyResult<PyObject> {
+        let val_ref = PyValueRef {
+            reader: slf.into_pyobject(py)?.unbind(),
+            offset,
+        };
+        Ok(val_ref.into_pyobject(py)?.into_any().unbind())
     }
 
     fn preload(&self) -> PyResult<()> {
@@ -101,6 +98,7 @@ impl PyZooReader {
         if new_reader.transaction_id() > self.inner.transaction_id() {
             let py_reader = PyZooReader {
                 inner: Arc::new(new_reader),
+                py_string_cache: crate::io::ShardedTinyCache::new(),
             };
             Python::with_gil(|py| {
                 let py_obj: Py<PyZooReader> = py_reader.into_pyobject(py)?.unbind();

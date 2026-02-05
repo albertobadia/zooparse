@@ -5,8 +5,8 @@ use memmap2::Mmap;
 
 use crate::constants::{FOOTER_SIZE, HEADER_SIZE};
 use crate::error::{Result, ZooError};
-use crate::io::ValueRef;
-use crate::types::{FileFooter, FileHeader};
+use crate::io::{ShardedTinyCache, ValueRef};
+use crate::types::{FileFooter, FileHeader, ZooType};
 
 pub struct ZooReader {
     path: PathBuf,
@@ -14,6 +14,7 @@ pub struct ZooReader {
     header: FileHeader,
     footer: FileFooter,
     footer_offset: u64,
+    pub(crate) tag_cache: ShardedTinyCache<u64, ZooType, 1024, 16>,
 }
 
 impl ZooReader {
@@ -37,6 +38,7 @@ impl ZooReader {
             header,
             footer,
             footer_offset,
+            tag_cache: ShardedTinyCache::new(),
         })
     }
 

@@ -22,6 +22,14 @@ impl<'a> ValueRef<'a> {
             return Err(ZooError::OutOfBounds(index, len));
         }
         let off = self.offset + 16 + (index as u64 * 8);
+
+        // Prefetch next item offset
+        if index + 1 < len {
+            crate::io::prefetch_read(unsafe {
+                self.reader.bytes().as_ptr().add((off + 8) as usize)
+            });
+        }
+
         let item_off = self.read_u64_at(off)?;
         Ok(ValueRef::new(self.reader, item_off))
     }
@@ -51,6 +59,12 @@ impl<'a> ValueRef<'a> {
         while left < right {
             let mid = left + (right - left) / 2;
             let entry_off = entries_start + (mid as u64 * 16);
+
+            // Prefetch the mid entry (key offset and value offset)
+            crate::io::prefetch_read(unsafe {
+                self.reader.bytes().as_ptr().add(entry_off as usize)
+            });
+
             let key_off = self.read_u64_at(entry_off)?;
             let key_ref = ValueRef::new(self.reader, key_off);
             let stored_key = key_ref.as_str_unchecked()?;
@@ -75,6 +89,14 @@ impl<'a> ValueRef<'a> {
 
         let entries_start = self.offset + 16;
         let entry_off = entries_start + (index as u64 * 16);
+
+        // Prefetch next entry
+        if index + 1 < len {
+            crate::io::prefetch_read(unsafe {
+                self.reader.bytes().as_ptr().add((entry_off + 16) as usize)
+            });
+        }
+
         let key_off = self.read_u64_at(entry_off)?;
         let key_ref = ValueRef::new(self.reader, key_off);
         let key = key_ref.as_str()?;

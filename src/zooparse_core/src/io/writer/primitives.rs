@@ -43,7 +43,7 @@ impl ZooWriter {
     pub fn write_string(&mut self, value: &str) -> Result<u64> {
         // Check cache first
         if let Some(offset) = self.string_cache.get(value) {
-            return Ok(offset);
+            return Ok(*offset);
         }
 
         let bytes = value.as_bytes();

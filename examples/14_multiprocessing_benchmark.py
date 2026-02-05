@@ -92,9 +92,9 @@ def run_benchmark(path, num_workers, total_samples, max_index, pattern="random")
     total_duration = end_total - start_total
 
     avg_speed = total_count / total_duration
-    print(f"Total leídos: {total_count}")
-    print(f"Tiempo Total: {total_duration:.4f}s")
-    print(f"Velocidad Agregada: {avg_speed:,.2f} items/sec")
+    print(f"Total read: {total_count}")
+    print(f"Total Time: {total_duration:.4f}s")
+    print(f"Aggregate Speed: {avg_speed:,.2f} items/sec")
     if worker_times:
         avg_worker = sum(worker_times) / len(worker_times)
         print(f"Average time per worker: {avg_worker:.4f}s")
