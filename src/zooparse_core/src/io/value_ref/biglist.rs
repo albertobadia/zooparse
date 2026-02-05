@@ -83,6 +83,14 @@ impl<'a> ValueRef<'a> {
                         _MM_HINT_T0,
                     );
                 }
+                #[cfg(target_arch = "aarch64")]
+                unsafe {
+                    core::arch::asm!(
+                        "prfm pldl1keep, [{}]",
+                        in(reg) self.reader.bytes().as_ptr().add(next_item_ref_off as usize),
+                        options(readonly, nostack, preserves_flags)
+                    );
+                }
 
                 curr_off = self.read_u64_at(next_item_ref_off)?;
 
@@ -93,6 +101,14 @@ impl<'a> ValueRef<'a> {
                     _mm_prefetch(
                         self.reader.bytes().as_ptr().add(curr_off as usize) as *const i8,
                         _MM_HINT_T0,
+                    );
+                }
+                #[cfg(target_arch = "aarch64")]
+                unsafe {
+                    core::arch::asm!(
+                        "prfm pldl1keep, [{}]",
+                        in(reg) self.reader.bytes().as_ptr().add(curr_off as usize),
+                        options(readonly, nostack, preserves_flags)
                     );
                 }
 
