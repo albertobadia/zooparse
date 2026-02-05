@@ -65,19 +65,19 @@ impl ZooWriter {
         std::io::Read::read_exact(&mut file, &mut header_bytes)?;
         FileHeader::from_bytes(&header_bytes)?;
 
-        file.seek(SeekFrom::End(-(FOOTER_SIZE as i64)))?;
-        let mut footer_bytes = [0u8; FOOTER_SIZE];
-        std::io::Read::read_exact(&mut file, &mut footer_bytes)?;
-        let footer = FileFooter::from_bytes(&footer_bytes)?;
+        // Map the file temporarily to find the valid footer.
+        // This handles cases where the file has trailing garbage.
+        let mmap = unsafe { memmap2::Mmap::map(&file)? };
+        let (footer, footer_offset) = crate::io::find_footer_in_bytes(&mmap)?;
 
-        let previous_footer_offset = file_size - FOOTER_SIZE as u64;
         let transaction_id = footer.transaction_id;
+        let base_offset = footer_offset + FOOTER_SIZE as u64;
 
         Ok(Self {
             file,
             buffer: Vec::new(),
-            base_offset: file_size,
-            previous_footer_offset,
+            base_offset,
+            previous_footer_offset: footer_offset,
             transaction_id,
             string_cache: LruCache::new(NonZeroUsize::new(MAX_STRING_CACHE_ENTRIES).unwrap()),
         })
@@ -91,6 +91,7 @@ impl ZooWriter {
         if self.buffer.is_empty() {
             return Ok(());
         }
+        self.file.seek(SeekFrom::Start(self.base_offset))?;
         self.file.write_all(&self.buffer)?;
         self.base_offset += self.buffer.len() as u64;
         self.buffer.clear();
@@ -106,7 +107,10 @@ impl ZooWriter {
 
         self.buffer.extend_from_slice(&footer_bytes);
 
+        self.file.seek(SeekFrom::Start(self.base_offset))?;
         self.file.write_all(&self.buffer)?;
+        let new_total_size = self.base_offset + self.buffer.len() as u64;
+        self.file.set_len(new_total_size)?;
         self.file.sync_all()?;
 
         let new_footer_offset = self.base_offset + self.buffer.len() as u64 - FOOTER_SIZE as u64;

@@ -33,7 +33,7 @@ impl ZooReader {
         let header_bytes: &[u8; HEADER_SIZE] = mmap[0..HEADER_SIZE].try_into().unwrap();
         let header = FileHeader::from_bytes(header_bytes)?;
 
-        let (footer, footer_offset) = Self::find_valid_footer(&mmap)?;
+        let (footer, footer_offset) = crate::io::find_footer_in_bytes(&mmap)?;
 
         Ok(Self {
             file,
@@ -43,38 +43,6 @@ impl ZooReader {
             footer_offset,
             node_cache: Mutex::new(LruCache::new(NonZeroUsize::new(4096).unwrap())),
         })
-    }
-
-    fn find_valid_footer(mmap: &Mmap) -> Result<(FileFooter, u64)> {
-        let file_size = mmap.len();
-        if file_size < HEADER_SIZE + FOOTER_SIZE {
-            return Err(ZooError::FileTooSmall);
-        }
-
-        // Search for the footer's MAGIC number starting from the end of the file.
-        // MAGIC is located in the last 8 bytes of the footer block.
-        let search_start = HEADER_SIZE;
-
-        let slice = &mmap[search_start..file_size];
-        let magic = crate::constants::MAGIC;
-
-        // Search backwards to find the most recent footer.
-        if let Some(pos) = slice.windows(8).rposition(|window| window == magic) {
-            let offset = (search_start + pos) as u64 - 56;
-
-            if offset + FOOTER_SIZE as u64 <= file_size as u64 {
-                let footer_bytes: &[u8; FOOTER_SIZE] = mmap
-                    [offset as usize..(offset + FOOTER_SIZE as u64) as usize]
-                    .try_into()
-                    .unwrap();
-
-                if let Ok(footer) = FileFooter::from_bytes(footer_bytes) {
-                    return Ok((footer, offset));
-                }
-            }
-        }
-
-        Err(ZooError::NoValidFooter)
     }
 
     pub fn header(&self) -> &FileHeader {
@@ -102,7 +70,7 @@ impl ZooReader {
             self.mmap = unsafe { Mmap::map(&self.file)? };
         }
 
-        let (footer, footer_offset) = Self::find_valid_footer(&self.mmap)?;
+        let (footer, footer_offset) = crate::io::find_footer_in_bytes(&self.mmap)?;
 
         if footer.transaction_id > old_tx {
             self.footer = footer;

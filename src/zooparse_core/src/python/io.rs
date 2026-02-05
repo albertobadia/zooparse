@@ -135,6 +135,15 @@ py_writer_impl!({
         Ok(writer.current_offset())
     }
 
+    #[getter]
+    fn transaction_id(&self) -> PyResult<u64> {
+        let writer = self
+            .inner
+            .as_ref()
+            .ok_or_else(|| PyRuntimeError::new_err("Writer already closed"))?;
+        Ok(writer.transaction_id)
+    }
+
     fn flush(&mut self) -> PyResult<()> {
         let writer = self
             .inner
