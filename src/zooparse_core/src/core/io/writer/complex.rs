@@ -1,8 +1,8 @@
 use super::ZooWriter;
-use crate::constants::{MAX_ARRAY_COUNT, MAX_OBJECT_COUNT, MAX_PACKED_COUNT};
-use crate::error::{Result, ZooError};
-use crate::io::builder::BigListBuilder;
-use crate::types::{ZooType, ZooValue};
+use crate::core::constants::{MAX_ARRAY_COUNT, MAX_OBJECT_COUNT, MAX_PACKED_COUNT};
+use crate::core::error::{Result, ZooError};
+use crate::core::io::builder::BigListBuilder;
+use crate::core::types::{ZooType, ZooValue};
 
 macro_rules! define_write_packed {
     ($($name:ident, $ty:ty, $variant:ident),* $(,)?) => {

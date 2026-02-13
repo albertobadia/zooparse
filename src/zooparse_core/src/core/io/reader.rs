@@ -3,10 +3,10 @@ use std::path::{Path, PathBuf};
 
 use memmap2::Mmap;
 
-use crate::constants::{FOOTER_SIZE, HEADER_SIZE};
-use crate::error::{Result, ZooError};
-use crate::io::{ShardedTinyCache, ValueRef};
-use crate::types::{FileFooter, FileHeader, ZooType};
+use crate::core::constants::{FOOTER_SIZE, HEADER_SIZE};
+use crate::core::error::{Result, ZooError};
+use crate::core::io::{ShardedTinyCache, ValueRef};
+use crate::core::types::{FileFooter, FileHeader, ZooType};
 
 pub struct ZooReader {
     path: PathBuf,

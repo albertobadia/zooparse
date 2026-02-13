@@ -1,4 +1,4 @@
-use crate::types::ZooType;
+use crate::core::types::ZooType;
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum ZooValue {
@@ -154,5 +154,94 @@ impl_from!(
 impl From<&str> for ZooValue {
     fn from(v: &str) -> Self {
         Self::String(v.to_string())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_tag() {
+        assert_eq!(ZooValue::Null.tag(), ZooType::Null);
+        assert_eq!(ZooValue::Bool(true).tag(), ZooType::Bool);
+        assert_eq!(ZooValue::U8(42).tag(), ZooType::U8);
+        assert_eq!(ZooValue::U64(100).tag(), ZooType::U64);
+        assert_eq!(ZooValue::I64(-100).tag(), ZooType::I64);
+        assert_eq!(ZooValue::F64(2.5).tag(), ZooType::F64);
+        assert_eq!(ZooValue::String("hello".into()).tag(), ZooType::String);
+        assert_eq!(ZooValue::Binary(vec![1, 2]).tag(), ZooType::Binary);
+        assert_eq!(ZooValue::Array(vec![]).tag(), ZooType::Array);
+        assert_eq!(ZooValue::Object(vec![]).tag(), ZooType::Object);
+        assert_eq!(ZooValue::PackedU64(vec![1, 2]).tag(), ZooType::PackedU64);
+        assert_eq!(
+            ZooValue::CompressedString("test".into(), 1, 0).tag(),
+            ZooType::CompressedString
+        );
+        assert_eq!(ZooValue::BigList(vec![]).tag(), ZooType::BigList);
+    }
+
+    #[test]
+    fn test_is_valid_root() {
+        assert!(ZooValue::Array(vec![]).is_valid_root());
+        assert!(ZooValue::Object(vec![]).is_valid_root());
+        assert!(ZooValue::BigList(vec![]).is_valid_root());
+        assert!(!ZooValue::Null.is_valid_root());
+        assert!(!ZooValue::Bool(true).is_valid_root());
+        assert!(!ZooValue::String("test".into()).is_valid_root());
+    }
+
+    #[test]
+    fn test_into_packed() {
+        let packed = ZooValue::PackedU64(vec![1, 2, 3]);
+        assert_eq!(packed.into_packed_u64(), Some(vec![1, 2, 3]));
+
+        let packed = ZooValue::PackedU64(vec![1, 2, 3]);
+        assert_eq!(packed.into_packed_u32(), None);
+
+        let packed_f32 = ZooValue::PackedF32(vec![1.0, 2.0]);
+        assert_eq!(packed_f32.into_packed_f32(), Some(vec![1.0, 2.0]));
+
+        let packed_f32 = ZooValue::PackedF32(vec![1.0, 2.0]);
+        assert_eq!(packed_f32.into_packed_f64(), None);
+    }
+
+    #[test]
+    fn test_from_primitives() {
+        let v: ZooValue = true.into();
+        assert_eq!(v, ZooValue::Bool(true));
+
+        let v: ZooValue = 42u8.into();
+        assert_eq!(v, ZooValue::U8(42));
+
+        let v: ZooValue = 1000u64.into();
+        assert_eq!(v, ZooValue::U64(1000));
+
+        let v: ZooValue = (-100i64).into();
+        assert_eq!(v, ZooValue::I64(-100));
+
+        let v: ZooValue = 2.5f64.into();
+        assert_eq!(v, ZooValue::F64(2.5));
+    }
+
+    #[test]
+    fn test_from_string() {
+        let v: ZooValue = "hello".into();
+        assert_eq!(v, ZooValue::String("hello".into()));
+
+        let v: ZooValue = String::from("world").into();
+        assert_eq!(v, ZooValue::String("world".into()));
+    }
+
+    #[test]
+    fn test_from_packed() {
+        let v: ZooValue = vec![1u8, 2, 3].into();
+        assert_eq!(v, ZooValue::Binary(vec![1, 2, 3]));
+
+        let v: ZooValue = vec![1u64, 2, 3].into();
+        assert_eq!(v, ZooValue::PackedU64(vec![1, 2, 3]));
+
+        let v: ZooValue = vec![1.0f32, 2.0].into();
+        assert_eq!(v, ZooValue::PackedF32(vec![1.0, 2.0]));
     }
 }

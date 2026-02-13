@@ -3,10 +3,10 @@ use std::io::{Seek, SeekFrom, Write};
 use std::path::Path;
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use crate::constants::{FOOTER_SIZE, HEADER_SIZE, MAX_BUFFER_SIZE};
-use crate::error::{Result, ZooError};
-use crate::io::TinyCache;
-use crate::types::{FileFooter, FileHeader, ZooType};
+use crate::core::constants::{FOOTER_SIZE, HEADER_SIZE, MAX_BUFFER_SIZE};
+use crate::core::error::{Result, ZooError};
+use crate::core::io::TinyCache;
+use crate::core::types::{FileFooter, FileHeader, ZooType};
 
 pub(crate) mod complex;
 pub(crate) mod primitives;
@@ -140,5 +140,95 @@ impl ZooWriter {
             self.flush()?;
         }
         Ok(self.current_offset())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::core::constants::MAGIC;
+    use std::fs;
+    use std::io::Read;
+
+    fn temp_file(name: &str) -> std::path::PathBuf {
+        std::env::temp_dir().join(format!("zooparse_test_{}", name))
+    }
+
+    #[test]
+    fn test_writer_create() {
+        let path = temp_file("create.zoo");
+        let _ = fs::remove_file(&path);
+
+        let writer = ZooWriter::create(&path).unwrap();
+        drop(writer);
+
+        let mut file = File::open(&path).unwrap();
+        let mut bytes = vec![0u8; HEADER_SIZE];
+        file.read_exact(&mut bytes).unwrap();
+
+        assert_eq!(&bytes[0..8], &MAGIC);
+
+        let _ = fs::remove_file(&path);
+    }
+
+    #[test]
+    fn test_writer_commit() {
+        let path = temp_file("commit.zoo");
+        let _ = fs::remove_file(&path);
+
+        let mut writer = ZooWriter::create(&path).unwrap();
+
+        let offset = writer.current_offset();
+        let tx_id = writer.commit(offset).unwrap();
+
+        assert_eq!(tx_id, 1);
+
+        let file_size = fs::metadata(&path).unwrap().len();
+        assert!(file_size >= (HEADER_SIZE + FOOTER_SIZE) as u64);
+
+        let _ = fs::remove_file(&path);
+    }
+
+    #[test]
+    fn test_writer_multiple_commits() {
+        let path = temp_file("multi_commit.zoo");
+        let _ = fs::remove_file(&path);
+
+        let mut writer = ZooWriter::create(&path).unwrap();
+
+        let offset = writer.current_offset();
+        let tx1 = writer.commit(offset).unwrap();
+        assert_eq!(tx1, 1);
+
+        let offset = writer.current_offset();
+        let tx2 = writer.commit(offset).unwrap();
+        assert_eq!(tx2, 2);
+
+        let _ = fs::remove_file(&path);
+    }
+
+    #[test]
+    fn test_writer_open_existing() {
+        let path = temp_file("open.zoo");
+        let _ = fs::remove_file(&path);
+
+        let mut writer = ZooWriter::create(&path).unwrap();
+        let offset = writer.current_offset();
+        writer.commit(offset).unwrap();
+        drop(writer);
+
+        let writer = ZooWriter::open(&path).unwrap();
+        assert_eq!(writer.transaction_id, 1);
+
+        let _ = fs::remove_file(&path);
+    }
+
+    #[test]
+    fn test_writer_open_missing_file() {
+        let path = temp_file("nonexistent.zoo");
+        let _ = fs::remove_file(&path);
+
+        let result = ZooWriter::open(&path);
+        assert!(result.is_err());
     }
 }

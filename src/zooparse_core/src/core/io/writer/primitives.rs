@@ -1,7 +1,7 @@
 use super::ZooWriter;
-use crate::constants::{MAX_BINARY_LENGTH, MAX_STRING_LENGTH};
-use crate::error::{Result, ZooError};
-use crate::types::ZooType;
+use crate::core::constants::{MAX_BINARY_LENGTH, MAX_STRING_LENGTH};
+use crate::core::error::{Result, ZooError};
+use crate::core::types::ZooType;
 
 macro_rules! define_write_primitive {
     ($($name:ident, $ty:ty, $variant:ident, $padding:expr),* $(,)?) => {

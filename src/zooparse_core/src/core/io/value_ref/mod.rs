@@ -1,7 +1,7 @@
-use crate::constants::MAX_NESTING_DEPTH;
-use crate::error::{Result, ZooError};
-use crate::io::reader::ZooReader;
-use crate::types::{ZooType, ZooValue};
+use crate::core::constants::MAX_NESTING_DEPTH;
+use crate::core::error::{Result, ZooError};
+use crate::core::io::reader::ZooReader;
+use crate::core::types::{ZooType, ZooValue};
 
 pub(crate) mod biglist;
 pub(crate) mod collections;

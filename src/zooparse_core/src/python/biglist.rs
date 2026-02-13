@@ -1,5 +1,5 @@
 use super::io::PyZooWriter;
-use crate::BigListBuilder;
+use crate::core::BigListBuilder;
 use pyo3::exceptions::PyRuntimeError;
 use pyo3::prelude::*;
 

@@ -1,5 +1,5 @@
-use crate::constants::{FOOTER_SIZE, MAGIC};
-use crate::error::{Result, ZooError};
+use crate::core::constants::{FOOTER_SIZE, MAGIC};
+use crate::core::error::{Result, ZooError};
 use xxhash_rust::xxh64::xxh64;
 
 #[derive(Debug, Clone)]
@@ -76,5 +76,63 @@ impl FileFooter {
 
     pub fn is_valid(&self) -> bool {
         self.compute_checksum() == self.checksum
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_footer_roundtrip() {
+        let footer = FileFooter::new(1024, 1, 0);
+        let bytes = footer.to_bytes();
+        let parsed = FileFooter::from_bytes(&bytes).unwrap();
+
+        assert_eq!(parsed.root_offset, 1024);
+        assert_eq!(parsed.transaction_id, 1);
+        assert_eq!(parsed.previous_footer_offset, 0);
+        assert!(parsed.is_valid());
+    }
+
+    #[test]
+    fn test_footer_with_previous() {
+        let footer = FileFooter::new(2048, 2, 64);
+        let bytes = footer.to_bytes();
+        let parsed = FileFooter::from_bytes(&bytes).unwrap();
+
+        assert_eq!(parsed.root_offset, 2048);
+        assert_eq!(parsed.transaction_id, 2);
+        assert_eq!(parsed.previous_footer_offset, 64);
+    }
+
+    #[test]
+    fn test_footer_invalid_magic() {
+        let mut bytes = [0u8; FOOTER_SIZE];
+        bytes[56..64].copy_from_slice(b"BADMAGIC");
+
+        let result = FileFooter::from_bytes(&bytes);
+        assert!(matches!(result, Err(ZooError::InvalidMagic)));
+    }
+
+    #[test]
+    fn test_footer_invalid_checksum() {
+        let footer = FileFooter::new(1024, 1, 0);
+        let mut bytes = footer.to_bytes();
+
+        bytes[16] ^= 0xFF;
+
+        let result = FileFooter::from_bytes(&bytes);
+        assert!(matches!(result, Err(ZooError::InvalidChecksum)));
+    }
+
+    #[test]
+    fn test_footer_is_valid() {
+        let footer = FileFooter::new(1024, 1, 0);
+        assert!(footer.is_valid());
+
+        let mut invalid_footer = footer.clone();
+        invalid_footer.checksum = 0;
+        assert!(!invalid_footer.is_valid());
     }
 }

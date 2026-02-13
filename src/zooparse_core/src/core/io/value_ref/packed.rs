@@ -1,7 +1,7 @@
 use super::ValueRef;
-use crate::constants::MAX_ALLOCATION_SIZE;
-use crate::error::{Result, ZooError};
-use crate::types::{ZooType, ZooValue};
+use crate::core::constants::MAX_ALLOCATION_SIZE;
+use crate::core::error::{Result, ZooError};
+use crate::core::types::{ZooType, ZooValue};
 
 /// Safely converts a byte slice to a fixed-size array.
 /// Returns an error if the slice has incorrect length.

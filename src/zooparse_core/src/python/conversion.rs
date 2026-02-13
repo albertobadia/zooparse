@@ -1,6 +1,6 @@
-use crate::ValueRef;
-use crate::ZooType;
-use crate::ZooValue;
+use crate::core::ValueRef;
+use crate::core::ZooType;
+use crate::core::ZooValue;
 use crate::python::io::PyZooReader;
 use crate::python::value::{
     PyPackedF32, PyPackedF64, PyPackedI8, PyPackedI16, PyPackedI32, PyPackedI64, PyPackedU8,

@@ -1,5 +1,5 @@
-use crate::constants::{HEADER_SIZE, MAGIC, VERSION};
-use crate::error::{Result, ZooError};
+use crate::core::constants::{HEADER_SIZE, MAGIC, VERSION};
+use crate::core::error::{Result, ZooError};
 
 #[derive(Debug, Clone)]
 pub struct FileHeader {
@@ -47,5 +47,45 @@ impl FileHeader {
         bytes[32..36].copy_from_slice(&VERSION.to_le_bytes());
 
         bytes
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_header_roundtrip() {
+        let uuid: [u8; 16] = [
+            0x01, 0x02, 0x03, 0x04, 0x05, 0x06, 0x07, 0x08, 0x09, 0x0A, 0x0B, 0x0C, 0x0D, 0x0E,
+            0x0F, 0x10,
+        ];
+        let created_at = 1234567890;
+
+        let header = FileHeader::new(uuid, created_at);
+        let bytes = header.to_bytes();
+        let parsed = FileHeader::from_bytes(&bytes).unwrap();
+
+        assert_eq!(parsed.file_uuid, uuid);
+        assert_eq!(parsed.created_at, created_at);
+    }
+
+    #[test]
+    fn test_header_invalid_magic() {
+        let mut bytes = [0u8; HEADER_SIZE];
+        bytes[0..8].copy_from_slice(b"BADMAGIC");
+
+        let result = FileHeader::from_bytes(&bytes);
+        assert!(matches!(result, Err(ZooError::InvalidMagic)));
+    }
+
+    #[test]
+    fn test_header_unsupported_version() {
+        let mut bytes = [0u8; HEADER_SIZE];
+        bytes[0..8].copy_from_slice(&MAGIC);
+        bytes[32..36].copy_from_slice(&99u32.to_le_bytes());
+
+        let result = FileHeader::from_bytes(&bytes);
+        assert!(matches!(result, Err(ZooError::UnsupportedVersion(99))));
     }
 }

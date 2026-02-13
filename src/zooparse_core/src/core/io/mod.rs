@@ -24,9 +24,9 @@ pub(crate) fn prefetch_read(ptr: *const u8) {
     }
 }
 
-use crate::constants::{FOOTER_SIZE, HEADER_SIZE, MAGIC};
-use crate::error::{Result, ZooError};
-use crate::types::FileFooter;
+use crate::core::constants::{FOOTER_SIZE, HEADER_SIZE, MAGIC};
+use crate::core::error::{Result, ZooError};
+use crate::core::types::FileFooter;
 
 pub(crate) fn find_footer_in_bytes(bytes: &[u8]) -> Result<(FileFooter, u64)> {
     let size = bytes.len();
@@ -67,4 +67,55 @@ pub(crate) fn find_footer_in_bytes(bytes: &[u8]) -> Result<(FileFooter, u64)> {
 #[inline]
 pub(crate) fn align_to_64(offset: u64) -> u64 {
     (offset + 63) & !63
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_align_to_64() {
+        assert_eq!(align_to_64(0), 0);
+        assert_eq!(align_to_64(1), 64);
+        assert_eq!(align_to_64(63), 64);
+        assert_eq!(align_to_64(64), 64);
+        assert_eq!(align_to_64(65), 128);
+        assert_eq!(align_to_64(128), 128);
+        assert_eq!(align_to_64(129), 192);
+    }
+
+    #[test]
+    fn test_find_footer_file_too_small() {
+        let bytes = [0u8; 100];
+        let result = find_footer_in_bytes(&bytes);
+        assert!(matches!(result, Err(ZooError::FileTooSmall)));
+    }
+
+    #[test]
+    fn test_find_footer_no_magic() {
+        let mut bytes = vec![0u8; 200];
+        bytes[0..8].copy_from_slice(&MAGIC);
+
+        let result = find_footer_in_bytes(&bytes);
+        assert!(matches!(result, Err(ZooError::NoValidFooter)));
+    }
+
+    #[test]
+    fn test_find_footer_valid() {
+        let mut bytes = vec![0u8; 200];
+
+        bytes[0..8].copy_from_slice(&MAGIC);
+
+        let footer = crate::core::types::FileFooter::new(64, 1, 0);
+        let footer_bytes = footer.to_bytes();
+        bytes[128..192].copy_from_slice(&footer_bytes);
+
+        let result = find_footer_in_bytes(&bytes);
+        assert!(result.is_ok());
+
+        let (found_footer, offset) = result.unwrap();
+        assert_eq!(offset, 128);
+        assert_eq!(found_footer.root_offset, 64);
+        assert_eq!(found_footer.transaction_id, 1);
+    }
 }

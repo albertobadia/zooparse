@@ -1,5 +1,5 @@
-use crate::error::Result;
-use crate::io::writer::ZooWriter;
+use crate::core::error::Result;
+use crate::core::io::writer::ZooWriter;
 
 pub struct BigListBuilder {
     page_size: usize,

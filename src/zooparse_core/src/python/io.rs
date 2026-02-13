@@ -1,7 +1,7 @@
 use super::value::PyValueRef;
-use crate::ZooReader;
-use crate::ZooWriter;
-use crate::error::ZooError;
+use crate::core::ZooError;
+use crate::core::ZooReader;
+use crate::core::ZooWriter;
 use pyo3::exceptions::{PyIOError, PyRuntimeError, PyValueError};
 use pyo3::prelude::*;
 use std::path::PathBuf;

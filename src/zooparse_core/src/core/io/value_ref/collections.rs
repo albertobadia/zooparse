@@ -1,7 +1,7 @@
 use super::ValueRef;
-use crate::constants::MAX_ALLOCATION_SIZE;
-use crate::error::{Result, ZooError};
-use crate::types::ZooType;
+use crate::core::constants::MAX_ALLOCATION_SIZE;
+use crate::core::error::{Result, ZooError};
+use crate::core::types::ZooType;
 
 impl<'a> ValueRef<'a> {
     pub fn array_len(&self) -> Result<usize> {

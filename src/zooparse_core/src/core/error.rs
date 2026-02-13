@@ -1,4 +1,4 @@
-use crate::types::ZooType;
+use crate::core::types::ZooType;
 
 #[derive(Debug, thiserror::Error)]
 pub enum ZooError {

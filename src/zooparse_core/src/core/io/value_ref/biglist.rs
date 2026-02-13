@@ -1,6 +1,6 @@
 use super::ValueRef;
-use crate::error::{Result, ZooError};
-use crate::types::ZooType;
+use crate::core::error::{Result, ZooError};
+use crate::core::types::ZooType;
 use memmap2;
 
 impl<'a> ValueRef<'a> {

@@ -1,12 +1,4 @@
-mod constants;
-mod error;
-mod io;
-mod types;
+pub mod core;
+pub mod python;
 
-pub use constants::*;
-pub use error::{Result, ZooError};
-pub use io::{BigListBuilder, ValueRef, ZooReader, ZooWriter};
-pub use types::{FileFooter, FileHeader, ZooType, ZooValue};
-
-#[cfg(not(test))]
-mod python;
+pub use core::*;
