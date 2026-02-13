@@ -143,7 +143,8 @@ impl<'a> ValueRef<'a> {
     pub fn array_iter_lazy(&self) -> Result<ArrayIter<'a>> {
         let len = self.array_len()?;
         Ok(ArrayIter {
-            value_ref: *self,
+            reader: self.reader,
+            base_offset: self.offset + 16,
             index: 0,
             len,
         })
@@ -160,7 +161,8 @@ impl<'a> ValueRef<'a> {
 }
 
 pub struct ArrayIter<'a> {
-    value_ref: ValueRef<'a>,
+    reader: &'a crate::io::reader::ZooReader,
+    base_offset: u64,
     index: usize,
     len: usize,
 }
@@ -172,7 +174,19 @@ impl<'a> Iterator for ArrayIter<'a> {
         if self.index >= self.len {
             return None;
         }
-        let res = self.value_ref.array_get(self.index);
+
+        let off = self.base_offset + (self.index as u64 * 8);
+
+        // Prefetch next item offset
+        if self.index + 1 < self.len {
+            crate::io::prefetch_read(unsafe {
+                self.reader.bytes().as_ptr().add((off + 8) as usize)
+            });
+        }
+
+        let item_off_res = ValueRef::new(self.reader, off).read_u64_at(off);
+        let res = item_off_res.map(|off| ValueRef::new(self.reader, off));
+
         self.index += 1;
         Some(res)
     }

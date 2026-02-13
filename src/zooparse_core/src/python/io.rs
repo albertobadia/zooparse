@@ -45,7 +45,7 @@ impl From<ZooError> for PyErr {
 #[pyclass]
 pub struct PyZooReader {
     pub(crate) inner: Arc<ZooReader>,
-    pub(crate) py_string_cache: crate::io::ShardedTinyCache<u64, PyObject, 1024, 16>,
+    pub(crate) py_string_cache: crate::io::ShardedTinyCache<u64, Py<PyAny>, 1024, 16>,
 }
 
 #[pymethods]
@@ -65,7 +65,7 @@ impl PyZooReader {
     }
 
     #[getter]
-    fn root(slf: PyRef<'_, Self>, py: Python<'_>) -> PyResult<PyObject> {
+    fn root(slf: PyRef<'_, Self>, py: Python<'_>) -> PyResult<Py<PyAny>> {
         let root_off = slf.inner.root().offset();
         let val_ref = PyValueRef {
             reader: slf.into_pyobject(py)?.unbind(),
@@ -78,7 +78,7 @@ impl PyZooReader {
         Ok(self.inner.has_trailing_garbage())
     }
 
-    fn get_value_at(slf: PyRef<'_, Self>, py: Python<'_>, offset: u64) -> PyResult<PyObject> {
+    fn get_value_at(slf: PyRef<'_, Self>, py: Python<'_>, offset: u64) -> PyResult<Py<PyAny>> {
         let val_ref = PyValueRef {
             reader: slf.into_pyobject(py)?.unbind(),
             offset,
@@ -100,13 +100,32 @@ impl PyZooReader {
                 inner: Arc::new(new_reader),
                 py_string_cache: crate::io::ShardedTinyCache::new(),
             };
-            Python::with_gil(|py| {
+            Python::attach(|py| {
                 let py_obj: Py<PyZooReader> = py_reader.into_pyobject(py)?.unbind();
                 Ok(Some(py_obj))
             })
         } else {
             Ok(None)
         }
+    }
+
+    #[pyo3(signature = (offset, length, strategy="normal"))]
+    fn advise(&self, offset: u64, length: u64, strategy: &str) -> PyResult<()> {
+        let advice = match strategy {
+            "normal" => memmap2::Advice::Normal,
+            "random" => memmap2::Advice::Random,
+            "sequential" => memmap2::Advice::Sequential,
+            "willneed" => memmap2::Advice::WillNeed,
+            _ => {
+                return Err(PyValueError::new_err(format!(
+                    "Unknown advice strategy: {}",
+                    strategy
+                )));
+            }
+        };
+        self.inner
+            .advise(offset, length as usize, advice)
+            .map_err(Into::into)
     }
 }
 
@@ -130,7 +149,7 @@ py_writer_impl!({
         })
     }
 
-    fn write(&mut self, py: Python<'_>, value: PyObject) -> PyResult<u64> {
+    fn write(&mut self, py: Python<'_>, value: Py<PyAny>) -> PyResult<u64> {
         let writer = self
             .inner
             .as_mut()
@@ -246,9 +265,9 @@ py_writer_impl!({
 
     fn __exit__(
         &mut self,
-        _exc_type: Option<PyObject>,
-        _exc_value: Option<PyObject>,
-        _traceback: Option<PyObject>,
+        _exc_type: Option<Py<PyAny>>,
+        _exc_value: Option<Py<PyAny>>,
+        _traceback: Option<Py<PyAny>>,
     ) -> PyResult<bool> {
         self.inner = None;
         Ok(false)

@@ -1,6 +1,7 @@
 use super::ValueRef;
 use crate::error::{Result, ZooError};
 use crate::types::ZooType;
+use memmap2;
 
 impl<'a> ValueRef<'a> {
     pub fn biglist_meta(&self) -> Result<(u32, u8, u64, u64)> {
@@ -74,6 +75,17 @@ impl<'a> ValueRef<'a> {
         Ok(ValueRef::new(self.reader, final_item_off))
     }
 
+    pub fn biglist_iter(&self) -> Result<BigListIter<'a>> {
+        let (page_size, height, length, tree_root_off) = self.biglist_meta()?;
+        Ok(BigListIter::new(
+            self.reader,
+            tree_root_off,
+            height,
+            length,
+            page_size,
+        ))
+    }
+
     pub fn biglist_warm_up(&self) -> Result<()> {
         let (_, height, _, tree_root_off) = self.biglist_meta()?;
         self.warm_up_node(tree_root_off, height)
@@ -83,15 +95,11 @@ impl<'a> ValueRef<'a> {
         let node_ref = ValueRef::new(self.reader, offset);
         let len = node_ref.array_len()?;
 
-        // "Touch" the node bytes to bring them into Page Cache.
+        // Advise the OS that we will need these pages soon.
+        // This is much more efficient than manually touching pages.
         let node_size = 16 + (len as u64 * 8);
-        let bytes = self.reader.bytes();
-        let mut _sum = 0u8;
-        for i in (0..node_size).step_by(4096) {
-            _sum ^= bytes[(offset + i) as usize];
-        }
-        // Touch last byte too
-        _sum ^= bytes[(offset + node_size - 1) as usize];
+        self.reader
+            .advise(offset, node_size as usize, memmap2::Advice::WillNeed)?;
 
         if height > 0 {
             for i in 0..len {
@@ -100,5 +108,111 @@ impl<'a> ValueRef<'a> {
             }
         }
         Ok(())
+    }
+}
+
+pub struct BigListIter<'a> {
+    reader: &'a crate::io::reader::ZooReader,
+    stack: Vec<(u64, usize, usize)>, // (node_offset, current_index, length)
+    height: u8,
+    total_length: u64,
+    current_count: u64,
+}
+
+impl<'a> BigListIter<'a> {
+    pub fn new(
+        reader: &'a crate::io::reader::ZooReader,
+        root_off: u64,
+        height: u8,
+        total_length: u64,
+        _page_size: u32,
+    ) -> Self {
+        let mut iter = Self {
+            reader,
+            stack: Vec::with_capacity(height as usize + 1),
+            height,
+            total_length,
+            current_count: 0,
+        };
+
+        if total_length > 0 {
+            // Initialize stack by going down to the first leaf
+            let _ = iter.descend(root_off, height);
+        }
+
+        iter
+    }
+
+    fn descend(&mut self, mut offset: u64, mut height: u8) -> Result<()> {
+        loop {
+            let node_ref = ValueRef::new(self.reader, offset);
+            let len = node_ref.array_len_unchecked();
+            self.stack.push((offset, 0, len));
+
+            if height == 0 {
+                break;
+            }
+
+            // Get first child
+            offset = node_ref.read_u64_at(offset + 16)?;
+            height -= 1;
+        }
+        Ok(())
+    }
+}
+
+impl<'a> Iterator for BigListIter<'a> {
+    type Item = Result<ValueRef<'a>>;
+
+    fn next(&mut self) -> Option<Self::Item> {
+        if self.current_count >= self.total_length {
+            return None;
+        }
+
+        // The top of the stack is always a leaf (height 0)
+        let (node_off, idx, len) = self.stack.last_mut()?;
+        let item_off_res =
+            ValueRef::new(self.reader, *node_off).read_u64_at(*node_off + 16 + (*idx as u64 * 8));
+
+        let item_off = match item_off_res {
+            Ok(off) => off,
+            Err(e) => return Some(Err(e)),
+        };
+
+        *idx += 1;
+        self.current_count += 1;
+
+        // If we finished this leaf, backtrack and find next
+        if *idx >= *len && self.current_count < self.total_length {
+            self.stack.pop();
+            while let Some((parent_off, p_idx, p_len)) = self.stack.last_mut() {
+                *p_idx += 1;
+                if *p_idx < *p_len {
+                    // Found a sibling branch, descend into it
+                    let parent_node = ValueRef::new(self.reader, *parent_off);
+                    let child_off_res =
+                        parent_node.read_u64_at(*parent_off + 16 + (*p_idx as u64 * 8));
+                    match child_off_res {
+                        Ok(child_off) => {
+                            let current_height = self.height - (self.stack.len() as u8 - 1);
+                            if let Err(e) = self.descend(child_off, current_height - 1) {
+                                return Some(Err(e));
+                            }
+                            break;
+                        }
+                        Err(e) => return Some(Err(e)),
+                    }
+                } else {
+                    self.stack.pop();
+                }
+            }
+        }
+
+        Some(Ok(ValueRef::new(self.reader, item_off)))
+    }
+
+    fn size_hint(&self) -> (usize, Option<usize>) {
+        let remaining = (self.total_length - self.current_count) as usize;
+        (remaining, Some(remaining))
     }
 }

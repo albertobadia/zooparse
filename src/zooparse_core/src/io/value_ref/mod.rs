@@ -42,7 +42,7 @@ impl<'a> ValueRef<'a> {
         Ok(tag)
     }
 
-    pub(crate) fn read_u64_at(&self, offset: u64) -> Result<u64> {
+    pub fn read_u64_at(&self, offset: u64) -> Result<u64> {
         let bytes = self.reader.bytes();
         let off = offset as usize;
         if off + 8 > bytes.len() {

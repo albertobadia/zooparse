@@ -1,6 +1,7 @@
 import multiprocessing as mp
 import os
 import random
+import resource
 import time
 
 import zooparse
@@ -21,7 +22,11 @@ def worker_task(path, indices, results_queue):
             count += 1
 
         end_time = time.perf_counter()
-        results_queue.put((count, end_time - start_time))
+
+        # Get memory usage (on Mac, maxrss is in bytes)
+        mem_info = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss
+
+        results_queue.put((count, end_time - start_time, mem_info))
     except Exception as e:
         results_queue.put(e)
 
@@ -76,14 +81,16 @@ def run_benchmark(path, num_workers, total_samples, max_index, pattern="random")
 
     total_count = 0
     worker_times = []
+    worker_mem_list = []
 
     for _ in range(num_workers):
         res = results_queue.get()
         if isinstance(res, Exception):
             raise res
-        count, duration = res
+        count, duration, mem_rss = res
         total_count += count
         worker_times.append(duration)
+        worker_mem_list.append(mem_rss)
 
     for p in processes:
         p.join()
@@ -95,9 +102,21 @@ def run_benchmark(path, num_workers, total_samples, max_index, pattern="random")
     print(f"Total read: {total_count}")
     print(f"Total Time: {total_duration:.4f}s")
     print(f"Aggregate Speed: {avg_speed:,.2f} items/sec")
-    if worker_times:
-        avg_worker = sum(worker_times) / len(worker_times)
-        print(f"Average time per worker: {avg_worker:.4f}s")
+    if worker_mem_list:
+        max_worker_mem = max(worker_mem_list) / (1024 * 1024)
+        avg_worker_mem = (sum(worker_mem_list) / len(worker_mem_list)) / (1024 * 1024)
+        total_worker_mem = sum(worker_mem_list) / (1024 * 1024)
+        print(
+            f"Worker RAM usage (RSS): Peak/Proc={max_worker_mem:.2f}MB, "
+            f"Avg/Proc={avg_worker_mem:.2f}MB, Total={total_worker_mem:.2f}MB"
+        )
+
+    parent_mem = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss / (1024 * 1024)
+    print(f"Parent process RAM usage (RSS): {parent_mem:.2f}MB")
+    print(
+        "Note: Total RAM is higher with more workers due to process overhead "
+        "and work distribution."
+    )
 
 
 if __name__ == "__main__":

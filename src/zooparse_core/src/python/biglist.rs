@@ -17,13 +17,15 @@ impl PyBigList {
         }
     }
 
-    fn append(&mut self, writer: &mut PyZooWriter, item: PyObject, py: Python<'_>) -> PyResult<()> {
+    fn append(&mut self, writer: Py<PyAny>, item: Py<PyAny>, py: Python<'_>) -> PyResult<()> {
         let builder = self
             .inner
             .as_mut()
             .ok_or_else(|| PyRuntimeError::new_err("BigList already finished"))?;
 
-        let inner_writer = writer
+        let mut writer_ref: PyRefMut<'_, PyZooWriter> = writer.extract(py)?;
+
+        let inner_writer = writer_ref
             .inner
             .as_mut()
             .ok_or_else(|| PyRuntimeError::new_err("Writer closed"))?;
@@ -34,13 +36,15 @@ impl PyBigList {
         Ok(builder.append(inner_writer, offset)?)
     }
 
-    fn append_offset(&mut self, writer: &mut PyZooWriter, offset: u64) -> PyResult<()> {
+    fn append_offset(&mut self, writer: Py<PyAny>, offset: u64, py: Python<'_>) -> PyResult<()> {
         let builder = self
             .inner
             .as_mut()
             .ok_or_else(|| PyRuntimeError::new_err("BigList already finished"))?;
 
-        let inner_writer = writer
+        let mut writer_ref: PyRefMut<'_, PyZooWriter> = writer.extract(py)?;
+
+        let inner_writer = writer_ref
             .inner
             .as_mut()
             .ok_or_else(|| PyRuntimeError::new_err("Writer closed"))?;
@@ -48,12 +52,15 @@ impl PyBigList {
         Ok(builder.append(inner_writer, offset)?)
     }
 
-    fn finish(&mut self, writer: &mut PyZooWriter) -> PyResult<u64> {
+    fn finish(&mut self, writer: Py<PyAny>, py: Python<'_>) -> PyResult<u64> {
         let builder = self
             .inner
             .take()
             .ok_or_else(|| PyRuntimeError::new_err("BigList already finished"))?;
-        let inner_writer = writer
+
+        let mut writer_ref: PyRefMut<'_, PyZooWriter> = writer.extract(py)?;
+
+        let inner_writer = writer_ref
             .inner
             .as_mut()
             .ok_or_else(|| PyRuntimeError::new_err("Writer closed"))?;

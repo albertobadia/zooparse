@@ -25,7 +25,7 @@ impl PyValueRef {
         &self,
         py: Python<'_>,
         tag: Option<ZooType>,
-    ) -> PyResult<PyObject> {
+    ) -> PyResult<Py<PyAny>> {
         let reader_py = self.reader.borrow(py);
         let reader = &*reader_py.inner;
         let value_ref = ValueRef::new(reader, self.offset);
@@ -35,6 +35,150 @@ impl PyValueRef {
             value_ref.to_value()?
         };
         zoo_value_to_python(py, zoo_value)
+    }
+
+    /// Materialize a slice of items into a Python list in batch
+    /// This minimizes Python-Rust boundary crossings
+    pub(crate) fn materialize_slice(
+        &self,
+        py: Python<'_>,
+        reader: &crate::ZooReader,
+        value_ref: &ValueRef<'_>,
+        tag: ZooType,
+        start: usize,
+        count: usize,
+    ) -> PyResult<Py<PyAny>> {
+        let list = PyList::empty(py);
+
+        match tag {
+            ZooType::Array => {
+                for i in 0..count {
+                    let idx = start + i;
+                    match value_ref.array_get(idx) {
+                        Ok(item_ref) => {
+                            let item = extract_value(py, self.reader.clone_ref(py), item_ref)?;
+                            list.append(item)?;
+                        }
+                        Err(e) => {
+                            return Err(PyRuntimeError::new_err(format!(
+                                "Error getting item {}: {}",
+                                idx, e
+                            )));
+                        }
+                    }
+                }
+            }
+            ZooType::BigList => {
+                // For BigList, navigate directly to the start index using tree structure (O(log N))
+                // then iterate from there
+                let (page_size, height, length, tree_root_off) = value_ref
+                    .biglist_meta()
+                    .map_err(|e| PyRuntimeError::new_err(e.to_string()))?;
+
+                if start as u64 >= length {
+                    return Ok(list.into_any().unbind());
+                }
+
+                let actual_count = count.min((length - start as u64) as usize);
+
+                // Navigate to the leaf containing start index using tree structure
+                let mut curr_off = tree_root_off;
+                let mut remaining_idx = start as u64;
+                let mut items_per_branch: u64 = 1;
+
+                // Pre-calculate items_per_branch for the top level
+                for _ in 0..height {
+                    items_per_branch = items_per_branch
+                        .checked_mul(page_size as u64)
+                        .ok_or_else(|| PyRuntimeError::new_err("BigList height overflow"))?;
+                }
+
+                // Navigate down to the leaf containing start index
+                for _ in (1..=height).rev() {
+                    let child_idx = remaining_idx / items_per_branch;
+                    remaining_idx %= items_per_branch;
+                    items_per_branch /= page_size as u64;
+
+                    let next_item_ref_off = curr_off + 16 + (child_idx * 8);
+                    curr_off = value_ref
+                        .read_u64_at(next_item_ref_off)
+                        .map_err(|e| PyRuntimeError::new_err(e.to_string()))?;
+                }
+
+                // Now curr_off points to the leaf node, remaining_idx is position within leaf
+                let leaf_ref = ValueRef::new(reader, curr_off);
+                let leaf_len = leaf_ref
+                    .array_len()
+                    .map_err(|e| PyRuntimeError::new_err(e.to_string()))?;
+                let mut local_idx = remaining_idx as usize;
+
+                // Collect items from this leaf and subsequent leaves
+                let mut items_collected = 0;
+                while items_collected < actual_count {
+                    if local_idx >= leaf_len {
+                        // Move to next leaf - need to navigate tree again from root
+                        // This is the tricky part - for simplicity, use biglist_get for remaining items
+                        let global_idx = start + items_collected;
+                        match value_ref.biglist_get(global_idx as u64) {
+                            Ok(item_ref) => {
+                                let item = extract_value(py, self.reader.clone_ref(py), item_ref)?;
+                                list.append(item)?;
+                                items_collected += 1;
+                            }
+                            Err(e) => {
+                                return Err(PyRuntimeError::new_err(format!(
+                                    "Error getting BigList item {}: {}",
+                                    global_idx, e
+                                )));
+                            }
+                        }
+                        continue;
+                    }
+
+                    // Get item from current leaf
+                    let final_off_pos = curr_off + 16 + (local_idx as u64 * 8);
+                    match value_ref.read_u64_at(final_off_pos) {
+                        Ok(final_item_off) => {
+                            let item_ref = ValueRef::new(reader, final_item_off);
+                            let item = extract_value(py, self.reader.clone_ref(py), item_ref)?;
+                            list.append(item)?;
+                            items_collected += 1;
+                            local_idx += 1;
+                        }
+                        Err(e) => {
+                            return Err(PyRuntimeError::new_err(format!(
+                                "Error reading BigList item at offset {}: {}",
+                                final_off_pos, e
+                            )));
+                        }
+                    }
+                }
+            }
+            _ if tag.is_packed() => {
+                for i in 0..count {
+                    let idx = start + i;
+                    match value_ref.packed_get(idx) {
+                        Ok(val) => {
+                            let item = zoo_value_to_python(py, val)?;
+                            list.append(item)?;
+                        }
+                        Err(e) => {
+                            return Err(PyRuntimeError::new_err(format!(
+                                "Error getting packed item {}: {}",
+                                idx, e
+                            )));
+                        }
+                    }
+                }
+            }
+            _ => {
+                return Err(PyRuntimeError::new_err(
+                    "materialize_slice not supported for this type",
+                ));
+            }
+        }
+
+        Ok(list.into_any().unbind())
     }
 }
 
@@ -114,37 +258,37 @@ impl PyValueRef {
         }
     }
 
-    fn __int__(&self, py: Python<'_>) -> PyResult<PyObject> {
+    fn __int__(&self, py: Python<'_>) -> PyResult<Py<PyAny>> {
         let val = self.to_python(py)?;
         val.call_method0(py, "__int__")
     }
 
-    fn __float__(&self, py: Python<'_>) -> PyResult<PyObject> {
+    fn __float__(&self, py: Python<'_>) -> PyResult<Py<PyAny>> {
         let val = self.to_python(py)?;
         val.call_method0(py, "__float__")
     }
 
-    fn __bytes__(&self, py: Python<'_>) -> PyResult<PyObject> {
+    fn __bytes__(&self, py: Python<'_>) -> PyResult<Py<PyAny>> {
         let val = self.to_python(py)?;
         val.call_method0(py, "__bytes__")
     }
 
-    fn __getattr__(&self, name: String, py: Python<'_>) -> PyResult<PyObject> {
+    fn __getattr__(&self, name: String, py: Python<'_>) -> PyResult<Py<PyAny>> {
         let val = self.to_python(py)?;
         val.getattr(py, name)
     }
 
-    pub fn to_python(&self, py: Python<'_>) -> PyResult<PyObject> {
+    pub fn to_python(&self, py: Python<'_>) -> PyResult<Py<PyAny>> {
         self.to_python_with_tag(py, None)
     }
 
-    fn __getitem__(&self, key: &Bound<'_, PyAny>, py: Python<'_>) -> PyResult<PyObject> {
+    fn __getitem__(&self, key: &Bound<'_, PyAny>, py: Python<'_>) -> PyResult<Py<PyAny>> {
         let reader_py = self.reader.borrow(py);
         let reader = &*reader_py.inner;
         let value_ref = ValueRef::new(reader, self.offset);
         let tag = value_ref.tag()?;
 
-        if let Ok(slice) = key.downcast::<PySlice>() {
+        if let Ok(slice) = key.cast::<PySlice>() {
             let length = match tag {
                 ZooType::Array => value_ref.array_len()?,
                 _ if tag.is_packed() => value_ref.packed_len()?,
@@ -162,6 +306,19 @@ impl PyValueRef {
                 (indices.stop.saturating_sub(indices.start) + indices.step + 1) / indices.step
             }
             .max(0) as usize;
+
+            // Optimization: for step=1, materialize all items at once in Rust
+            // instead of returning a lazy slice
+            if indices.step == 1 {
+                return self.materialize_slice(
+                    py,
+                    reader,
+                    &value_ref,
+                    tag,
+                    indices.start as usize,
+                    slice_len,
+                );
+            }
 
             return Ok(PyZooSlice {
                 reader: self.reader.clone_ref(py),
@@ -229,7 +386,7 @@ impl PyValueRef {
         bound.contains(key)
     }
 
-    pub fn get_value_ref(&self, key: String, py: Python<'_>) -> PyResult<PyObject> {
+    pub fn get_value_ref(&self, key: String, py: Python<'_>) -> PyResult<Py<PyAny>> {
         let reader_py = self.reader.borrow(py);
         let reader = &*reader_py.inner;
         let value_ref = ValueRef::new(reader, self.offset);
@@ -250,7 +407,7 @@ impl PyValueRef {
     }
 
     #[pyo3(signature = (key, default=None))]
-    fn get(&self, key: String, default: Option<PyObject>, py: Python<'_>) -> PyResult<PyObject> {
+    fn get(&self, key: String, default: Option<Py<PyAny>>, py: Python<'_>) -> PyResult<Py<PyAny>> {
         let reader_py = self.reader.borrow(py);
         let reader = &*reader_py.inner;
         let value_ref = ValueRef::new(reader, self.offset);
@@ -264,7 +421,7 @@ impl PyValueRef {
         }
     }
 
-    fn items(&self, py: Python<'_>) -> PyResult<PyObject> {
+    fn items(&self, py: Python<'_>) -> PyResult<Py<PyAny>> {
         let reader_py = self.reader.borrow(py);
         let reader = &*reader_py.inner;
         let value_ref = ValueRef::new(reader, self.offset);
@@ -286,7 +443,7 @@ impl PyValueRef {
         .unbind())
     }
 
-    fn values(&self, py: Python<'_>) -> PyResult<PyObject> {
+    fn values(&self, py: Python<'_>) -> PyResult<Py<PyAny>> {
         let reader_py = self.reader.borrow(py);
         let reader = &*reader_py.inner;
         let value_ref = ValueRef::new(reader, self.offset);
@@ -359,12 +516,12 @@ impl PyValueRef {
         Ok(value_ref.tag()? == ZooType::BigList)
     }
 
-    fn biglist_meta(&self, py: Python<'_>) -> PyResult<PyObject> {
+    fn biglist_meta(&self, py: Python<'_>) -> PyResult<Py<PyAny>> {
         let reader_py = self.reader.borrow(py);
         let reader = &*reader_py.inner;
         let value_ref = ValueRef::new(reader, self.offset);
         let (ps, h, l, tr) = value_ref.biglist_meta()?;
-        Python::with_gil(|py| {
+        Python::attach(|py| {
             let dict = PyDict::new(py);
             dict.set_item("page_size", ps)?;
             dict.set_item("height", h)?;
@@ -374,7 +531,7 @@ impl PyValueRef {
         })
     }
 
-    fn biglist_get(&self, index: u64, py: Python<'_>) -> PyResult<PyObject> {
+    fn biglist_get(&self, index: u64, py: Python<'_>) -> PyResult<Py<PyAny>> {
         let reader_ptr = self.reader.borrow(py);
         let reader = &*reader_ptr.inner;
         let value_ref = ValueRef::new(reader, self.offset);
@@ -393,7 +550,7 @@ impl PyValueRef {
         Ok(())
     }
 
-    fn keys(&self, py: Python<'_>) -> PyResult<PyObject> {
+    fn keys(&self, py: Python<'_>) -> PyResult<Py<PyAny>> {
         let reader_py = self.reader.borrow(py);
         let reader = &*reader_py.inner;
         let value_ref = ValueRef::new(reader, self.offset);
@@ -415,7 +572,7 @@ impl PyValueRef {
         .unbind())
     }
 
-    fn __iter__(&self, py: Python<'_>) -> PyResult<PyObject> {
+    fn __iter__(&self, py: Python<'_>) -> PyResult<Py<PyAny>> {
         let reader_py = self.reader.borrow(py);
         let reader = &*reader_py.inner;
         let value_ref = ValueRef::new(reader, self.offset);
@@ -496,9 +653,8 @@ impl PyValueRef {
             return self_val.bind(py).eq(other);
         }
 
-        if (tag == ZooType::Array || tag == ZooType::BigList) && other.downcast::<PyList>().is_ok()
-        {
-            let other_list = other.downcast::<PyList>().unwrap();
+        if (tag == ZooType::Array || tag == ZooType::BigList) && other.cast::<PyList>().is_ok() {
+            let other_list = other.cast::<PyList>().unwrap();
             let self_len = if tag == ZooType::Array {
                 value_ref.array_len()? as u64
             } else {
@@ -527,8 +683,8 @@ impl PyValueRef {
             return Ok(true);
         }
 
-        if tag.is_packed() && other.downcast::<PyList>().is_ok() {
-            let other_list = other.downcast::<PyList>().unwrap();
+        if tag.is_packed() && other.cast::<PyList>().is_ok() {
+            let other_list = other.cast::<PyList>().unwrap();
             let self_len = value_ref.packed_len()?;
             if self_len != other_list.len() {
                 return Ok(false);
@@ -543,8 +699,8 @@ impl PyValueRef {
             return Ok(true);
         }
 
-        if tag == ZooType::Object && other.downcast::<PyDict>().is_ok() {
-            let other_dict = other.downcast::<PyDict>().unwrap();
+        if tag == ZooType::Object && other.cast::<PyDict>().is_ok() {
+            let other_dict = other.cast::<PyDict>().unwrap();
             let self_len = value_ref.object_len()?;
             if self_len != other_dict.len() {
                 return Ok(false);

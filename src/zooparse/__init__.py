@@ -129,6 +129,14 @@ class ZooParse:
             self._reader = ZooReader(self._path)
             self._reader.preload()
 
+    def advise(self, offset: int, length: int, strategy: str = "normal") -> None:
+        """
+        Advises the OS on memory usage strategy for a specific range.
+        Strategies: "normal", "sequential", "random", "willneed"
+        """
+        if self._reader is not None:
+            self._reader.advise(offset, length, strategy)
+
     def write(self, value: Any) -> int:
         writer = self._ensure_writer()
         offset = writer.write(value)

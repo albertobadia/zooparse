@@ -18,12 +18,14 @@ pub enum IterType {
 pub struct PyValueRefIter {
     pub(crate) reader: Py<PyZooReader>,
     pub(crate) offset: u64,
-    pub(crate) index: u64, // local index 0..length
     pub(crate) length: u64,
+    pub(crate) index: u64,
     pub(crate) start: u64,
     pub(crate) step: i64,
     pub(crate) tag: ZooType,
     pub(crate) iter_type: IterType,
+    pub(crate) biglist_stack: Vec<(u64, usize, usize)>,
+    pub(crate) biglist_total_height: u8,
 }
 
 impl PyValueRefIter {
@@ -37,12 +39,14 @@ impl PyValueRefIter {
         Self {
             reader,
             offset,
-            index: 0,
             length,
+            index: 0,
             start: 0,
             step: 1,
             tag,
             iter_type,
+            biglist_stack: Vec::new(),
+            biglist_total_height: 0,
         }
     }
 
@@ -58,19 +62,21 @@ impl PyValueRefIter {
         Self {
             reader,
             offset,
-            index: 0,
             length,
+            index: 0,
             start,
             step,
             tag,
             iter_type,
+            biglist_stack: Vec::new(),
+            biglist_total_height: 0,
         }
     }
 }
 
 #[pymethods]
 impl PyValueRefIter {
-    fn __next__(&mut self, py: Python<'_>) -> PyResult<Option<PyObject>> {
+    fn __next__(&mut self, py: Python<'_>) -> PyResult<Option<Py<PyAny>>> {
         if self.index >= self.length {
             return Ok(None);
         }
@@ -87,27 +93,50 @@ impl PyValueRefIter {
                 extract_value(py, self.reader.clone_ref(py), item_ref)?
             }
             ZooType::BigList => {
-                let item_ref = value_ref.biglist_get(real_idx as u64)?;
-                extract_value(py, self.reader.clone_ref(py), item_ref)?
+                if self.step == 1 && self.start == 0 {
+                    // Optimized traversal: O(N) instead of O(N log N)
+                    if self.index == 0 {
+                        let (_ps, height, _len, root_off) = value_ref
+                            .biglist_meta()
+                            .map_err(|e| PyRuntimeError::new_err(e.to_string()))?;
+                        self.biglist_total_height = height;
+                        Self::descend_static(reader, &mut self.biglist_stack, root_off, height)?;
+                    }
+
+                    let item_off = Self::next_static(
+                        reader,
+                        &mut self.biglist_stack,
+                        self.index,
+                        self.length,
+                        self.biglist_total_height,
+                    )?;
+                    let item_ref = ValueRef::new(reader, item_off);
+                    extract_value(py, self.reader.clone_ref(py), item_ref)?
+                } else {
+                    let item_ref = value_ref
+                        .biglist_get(real_idx as u64)
+                        .map_err(|e| PyRuntimeError::new_err(e.to_string()))?;
+                    extract_value(py, self.reader.clone_ref(py), item_ref)?
+                }
             }
             ZooType::Object => match self.iter_type {
                 IterType::Keys => {
-                    let (key, _) = value_ref.object_get_entry_at(real_idx)?;
+                    let (key, _) = value_ref.object_get_entry_at(self.index as usize)?;
                     PyString::new(py, key).into_any().unbind()
                 }
                 IterType::Values => {
-                    let (_, val_ref) = value_ref.object_get_entry_at(real_idx)?;
+                    let (_, val_ref) = value_ref.object_get_entry_at(self.index as usize)?;
                     extract_value(py, self.reader.clone_ref(py), val_ref)?
                 }
                 IterType::Items => {
-                    let (key, val_ref) = value_ref.object_get_entry_at(real_idx)?;
+                    let (key, val_ref) = value_ref.object_get_entry_at(self.index as usize)?;
                     let key_py = PyString::new(py, key).into_any();
                     let val_py = extract_value(py, self.reader.clone_ref(py), val_ref)?;
                     (key_py, val_py).into_pyobject(py)?.into_any().unbind()
                 }
             },
             _ if self.tag.is_packed() => {
-                let val = value_ref.packed_get(real_idx)?;
+                let val = value_ref.packed_get(self.index as usize)?;
                 zoo_value_to_python(py, val)?
             }
             _ => return Err(PyRuntimeError::new_err("Value is not iterable")),
@@ -135,6 +164,65 @@ impl PyValueRefIter {
         }
         let buf = &bytes[offset as usize..offset as usize + 8];
         Ok(u64::from_le_bytes(buf.try_into().unwrap()))
+    }
+
+    fn descend_static(
+        reader: &crate::ZooReader,
+        stack: &mut Vec<(u64, usize, usize)>,
+        mut offset: u64,
+        mut height: u8,
+    ) -> PyResult<()> {
+        loop {
+            let node_ref = ValueRef::new(reader, offset);
+            let len = node_ref
+                .array_len()
+                .map_err(|e| PyRuntimeError::new_err(e.to_string()))?;
+            stack.push((offset, 0, len));
+            if height == 0 {
+                break;
+            }
+            offset = node_ref
+                .read_u64_at(offset + 16)
+                .map_err(|e| PyRuntimeError::new_err(e.to_string()))?;
+            height -= 1;
+        }
+        Ok(())
+    }
+
+    fn next_static(
+        reader: &crate::ZooReader,
+        stack: &mut Vec<(u64, usize, usize)>,
+        cur_idx: u64,
+        total_len: u64,
+        total_h: u8,
+    ) -> PyResult<u64> {
+        let (node_off, idx, len) = stack
+            .last_mut()
+            .ok_or_else(|| PyRuntimeError::new_err("Stack empty"))?;
+        let node_ref = ValueRef::new(reader, *node_off);
+        let item_off = node_ref
+            .read_u64_at(*node_off + 16 + (*idx as u64 * 8))
+            .map_err(|e| PyRuntimeError::new_err(e.to_string()))?;
+        *idx += 1;
+
+        if *idx >= *len && cur_idx + 1 < total_len {
+            stack.pop();
+            while let Some((p_off, p_idx, p_len)) = stack.last_mut() {
+                *p_idx += 1;
+                if *p_idx < *p_len {
+                    let parent_node = ValueRef::new(reader, *p_off);
+                    let child_off = parent_node
+                        .read_u64_at(*p_off + 16 + (*p_idx as u64 * 8))
+                        .map_err(|e| PyRuntimeError::new_err(e.to_string()))?;
+                    let h = total_h - (stack.len() as u8 - 1);
+                    Self::descend_static(reader, stack, child_off, h - 1)?;
+                    break;
+                } else {
+                    stack.pop();
+                }
+            }
+        }
+        Ok(item_off)
     }
 }
 
@@ -169,12 +257,12 @@ define_packed_structs!(
 );
 
 #[pyclass(name = "SmallArray")]
-pub struct PySmallArray(pub(crate) Vec<PyObject>);
+pub struct PySmallArray(pub(crate) Vec<Py<PyAny>>);
 
 #[pymethods]
 impl PySmallArray {
     #[new]
-    fn new(values: Vec<PyObject>) -> Self {
+    fn new(values: Vec<Py<PyAny>>) -> Self {
         Self(values)
     }
 }
@@ -196,7 +284,7 @@ impl PyZooSlice {
         self.slice_len
     }
 
-    fn __getitem__(&self, py: Python<'_>, index: isize) -> PyResult<PyObject> {
+    fn __getitem__(&self, py: Python<'_>, index: isize) -> PyResult<Py<PyAny>> {
         let idx = if index < 0 {
             let i = self.slice_len as isize + index;
             if i < 0 {

@@ -10,7 +10,7 @@ use pyo3::exceptions::{PyRuntimeError, PyValueError};
 use pyo3::prelude::*;
 use pyo3::types::{PyBytes, PyDict, PyList, PyString};
 
-pub fn zoo_value_to_python(py: Python<'_>, value: ZooValue) -> PyResult<PyObject> {
+pub fn zoo_value_to_python(py: Python<'_>, value: ZooValue) -> PyResult<Py<PyAny>> {
     match value {
         ZooValue::Null => Ok(py.None()),
         ZooValue::Bool(v) => Ok(v.into_pyobject(py)?.to_owned().into_any().unbind()),
@@ -83,7 +83,7 @@ fn write_python_to_zoo_with_depth(
         return Ok(writer.write_null());
     }
 
-    if let Ok(v) = obj.downcast::<PyValueRef>() {
+    if let Ok(v) = obj.cast::<PyValueRef>() {
         return write_python_to_zoo_with_depth(
             py,
             &v.borrow().to_python(py)?.into_bound(py),
@@ -92,7 +92,7 @@ fn write_python_to_zoo_with_depth(
         );
     }
 
-    if let Ok(b) = obj.downcast::<pyo3::types::PyBool>() {
+    if let Ok(b) = obj.cast::<pyo3::types::PyBool>() {
         return Ok(writer.write_bool(b.extract::<bool>()?));
     }
 
@@ -104,15 +104,15 @@ fn write_python_to_zoo_with_depth(
         return Ok(writer.write_f64(f));
     }
 
-    if let Ok(s) = obj.downcast::<PyString>() {
+    if let Ok(s) = obj.cast::<PyString>() {
         return Ok(writer.write_string(s.to_str()?)?);
     }
 
-    if let Ok(b) = obj.downcast::<PyBytes>() {
+    if let Ok(b) = obj.cast::<PyBytes>() {
         return Ok(writer.write_binary(b.as_bytes())?);
     }
 
-    if let Ok(list) = obj.downcast::<PyList>() {
+    if let Ok(list) = obj.cast::<PyList>() {
         let mut builder = crate::BigListBuilder::new(1024);
         for item in list.iter() {
             let offset = write_python_to_zoo_with_depth(py, &item, writer, depth + 1)?;
@@ -121,11 +121,11 @@ fn write_python_to_zoo_with_depth(
         return Ok(builder.finish(writer)?);
     }
 
-    if let Ok(dict) = obj.downcast::<PyDict>() {
+    if let Ok(dict) = obj.cast::<PyDict>() {
         let mut entries = Vec::new();
         let mut keys: Vec<Bound<'_, PyString>> = Vec::new();
         for key in dict.keys() {
-            keys.push(key.downcast_into::<PyString>()?);
+            keys.push(key.cast_into::<PyString>()?);
         }
         keys.sort_by(|a, b| a.to_str().unwrap().cmp(b.to_str().unwrap()));
 
@@ -138,7 +138,7 @@ fn write_python_to_zoo_with_depth(
         return Ok(writer.write_object(&entries)?);
     }
 
-    if let Ok(small) = obj.downcast::<PySmallArray>() {
+    if let Ok(small) = obj.cast::<PySmallArray>() {
         let mut offsets = Vec::new();
         for item in small.borrow().0.iter() {
             offsets.push(write_python_to_zoo_with_depth(
@@ -154,7 +154,7 @@ fn write_python_to_zoo_with_depth(
     macro_rules! try_write_packed {
         ($($py_type:ty => $writer_method:ident),* $(,)?) => {
             $(
-                if let Ok(v) = obj.downcast::<$py_type>() {
+                if let Ok(v) = obj.cast::<$py_type>() {
                     return Ok(writer.$writer_method(&v.borrow().0)?);
                 }
             )*
@@ -181,9 +181,9 @@ fn write_python_to_zoo_with_depth(
         let level: i32 = obj.getattr("level")?.extract()?;
         let min_size: usize = obj.getattr("min_size")?.extract()?;
 
-        if let Ok(s) = value.downcast::<PyString>() {
+        if let Ok(s) = value.cast::<PyString>() {
             return Ok(writer.write_compressed_string(s.to_str()?, level, min_size)?);
-        } else if let Ok(b) = value.downcast::<PyBytes>() {
+        } else if let Ok(b) = value.cast::<PyBytes>() {
             return Ok(writer.write_compressed_binary(b.as_bytes(), level, min_size)?);
         } else {
             return write_python_to_zoo_with_depth(py, &value, writer, depth);
@@ -201,7 +201,7 @@ pub(crate) fn direct_value_ref_to_python(
     reader_py: Py<PyZooReader>,
     value_ref: ValueRef<'_>,
     tag: ZooType,
-) -> PyResult<PyObject> {
+) -> PyResult<Py<PyAny>> {
     match tag {
         ZooType::Null => Ok(py.None()),
         ZooType::Bool => Ok(value_ref
@@ -303,7 +303,7 @@ pub fn extract_value(
     py: Python<'_>,
     reader_py: Py<PyZooReader>,
     value_ref: ValueRef<'_>,
-) -> PyResult<PyObject> {
+) -> PyResult<Py<PyAny>> {
     let tag = value_ref.tag()?;
     extract_value_with_tag(py, reader_py, value_ref, tag)
 }
@@ -313,7 +313,7 @@ pub(crate) fn extract_value_with_tag(
     reader_py: Py<PyZooReader>,
     value_ref: ValueRef<'_>,
     tag: ZooType,
-) -> PyResult<PyObject> {
+) -> PyResult<Py<PyAny>> {
     if tag.is_primitive() || tag == ZooType::String || tag == ZooType::Binary {
         return direct_value_ref_to_python(py, reader_py, value_ref, tag);
     }
