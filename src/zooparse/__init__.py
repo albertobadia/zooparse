@@ -46,7 +46,8 @@ class ZooBigList:
         self._native.append(writer, item)
 
     def commit(self) -> int:
-        root_offset = self._native.finish(self.zoo._ensure_writer())
+        writer = self.zoo._ensure_writer()
+        root_offset = self._native.finish_with_flat_index(writer)
         return self.zoo.commit(root_offset)
 
     def __len__(self) -> int:
@@ -107,6 +108,18 @@ class ZooParse:
             return self._reader.has_trailing_garbage()
         return False
 
+    @property
+    def has_flat_index(self) -> bool:
+        if self._reader is not None:
+            return self._reader.has_flat_index
+        return False
+
+    @property
+    def flat_index_len(self) -> int | None:
+        if self._reader is not None:
+            return self._reader.flat_index_len
+        return None
+
     def refresh(self) -> bool:
         """Refreshes reader to see any appended data."""
         old_tx = self.transaction_id
@@ -129,6 +142,14 @@ class ZooParse:
             self._reader = ZooReader(self._path)
             self._reader.preload()
 
+    def advise(self, offset: int, length: int, strategy: str = "normal") -> None:
+        """
+        Advises the OS on memory usage strategy for a specific range.
+        Strategies: "normal", "sequential", "random", "willneed"
+        """
+        if self._reader is not None:
+            self._reader.advise(offset, length, strategy)
+
     def write(self, value: Any) -> int:
         writer = self._ensure_writer()
         offset = writer.write(value)
@@ -143,7 +164,7 @@ class ZooParse:
         writer = self._ensure_writer()
 
         if offset is None and isinstance(self._pending_root, ZooBigList):
-            offset = self._pending_root._native.finish(writer)
+            offset = self._pending_root._native.finish_with_flat_index(writer)
 
         commit_offset = offset if offset is not None else self._pending_offset
         if commit_offset is None:

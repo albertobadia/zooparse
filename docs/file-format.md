@@ -35,7 +35,9 @@ ZooParse uses a binary format optimized for:
 | 10 | 6 | Reserved | Zero-filled |
 | 16 | 16 | UUID | File unique identifier |
 | 32 | 8 | Created | Creation timestamp (nanoseconds since epoch) |
-| 40 | 24 | Reserved | Zero-filled |
+| 40 | 4 | Reserved | Zero-filled |
+| 44 | 8 | Flat Index Offset | Offset to flat index (0 if none) |
+| 52 | 12 | Reserved | Zero-filled |
 
 ## Footer (64 bytes)
 
@@ -110,6 +112,66 @@ Entry = (key_offset: u64, value_offset: u64)
 ```
 
 Keys are sorted lexicographically for O(log n) lookup.
+
+### BigList (B+ Tree)
+
+BigList stores large lists efficiently using a B+ tree structure:
+
+```
+Leaf Node (height=0):
+  Tag (1B) | Padding (7B) | Count (8B) | Item Offsets[Count] (Count × 8B)
+
+Internal Node (height>0):
+  Tag (1B) | Padding (7B) | Page Size (4B) | Height (1B) | Reserved (3B) |
+  Length (8B) | Tree Root Offset (8B) | Child Offsets[PageSize] (PageSize × 8B)
+```
+
+- **Page Size**: Number of children per node (typically 1024)
+- **Height**: Distance from leaf level (0 = leaf)
+- **Length**: Total number of items in the BigList
+- **Tree Root Offset**: Offset to the root node of the tree
+
+## Flat Index
+
+The flat index provides O(1) random access to BigList items by storing a direct
+array of item offsets. It is written after the BigList data and before the footer.
+
+### Structure
+
+```
+Flat Index Layout:
+  Item Offsets[N] (N × 8B) | Checksum (8B) | Length (8B) | Magic (8B)
+
+Total footer size: N × 8 + 24 bytes
+```
+
+| Field | Size | Description |
+|-------|------|-------------|
+| Item Offsets | N × 8B | Array of offsets to each BigList item |
+| Checksum | 8B | XXHash64 of the offsets array |
+| Length | 8B | Number of items (N) |
+| Magic | 8B | `ZOIDXFLT` (0x5A4F494458464C54) |
+
+### Location
+
+The flat index is stored between the BigList data and the file footer:
+
+```
+[Header] [Data] [BigList Tree] [Flat Index] [Padding] [Footer]
+                                    ^
+                                    |
+                          flat_index_offset points here
+```
+
+### Alignment
+
+The flat index is followed by padding to ensure 8-byte alignment before the footer.
+The padding is at most 56 bytes.
+
+### Usage
+
+The flat index is only used for the **root BigList** (the one at `root_offset`).
+Nested BigLists use the B+ tree structure for navigation.
 
 ## Alignment
 
