@@ -127,6 +127,16 @@ impl PyZooReader {
             .advise(offset, length as usize, advice)
             .map_err(Into::into)
     }
+
+    #[getter]
+    fn has_flat_index(&self) -> PyResult<bool> {
+        Ok(self.inner.has_flat_index())
+    }
+
+    #[getter]
+    fn flat_index_len(&self) -> PyResult<Option<u64>> {
+        Ok(self.inner.flat_index_len())
+    }
 }
 
 #[pyclass]

@@ -118,7 +118,11 @@ fn write_python_to_zoo_with_depth(
             let offset = write_python_to_zoo_with_depth(py, &item, writer, depth + 1)?;
             builder.append(writer, offset)?;
         }
-        return Ok(builder.finish(writer)?);
+        let (biglist_offset, item_offsets) = builder.finish_with_flat_index(writer)?;
+        if !item_offsets.is_empty() {
+            writer.write_flat_index(&item_offsets)?;
+        }
+        return Ok(biglist_offset);
     }
 
     if let Ok(dict) = obj.cast::<PyDict>() {

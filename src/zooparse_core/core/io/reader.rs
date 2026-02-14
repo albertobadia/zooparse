@@ -1,12 +1,13 @@
 use std::fs::File;
 use std::path::{Path, PathBuf};
+use std::sync::OnceLock;
 
 use memmap2::Mmap;
 
 use crate::core::constants::{FOOTER_SIZE, HEADER_SIZE};
 use crate::core::error::{Result, ZooError};
 use crate::core::io::{ShardedTinyCache, ValueRef};
-use crate::core::types::{FileFooter, FileHeader, ZooType};
+use crate::core::types::{FileFooter, FileHeader, FlatIndex, ZooType};
 
 pub struct ZooReader {
     path: PathBuf,
@@ -15,6 +16,7 @@ pub struct ZooReader {
     footer: FileFooter,
     footer_offset: u64,
     pub(crate) tag_cache: ShardedTinyCache<u64, ZooType, 1024, 16>,
+    flat_index: OnceLock<Option<FlatIndex>>,
 }
 
 impl ZooReader {
@@ -39,6 +41,7 @@ impl ZooReader {
             footer,
             footer_offset,
             tag_cache: ShardedTinyCache::new(),
+            flat_index: OnceLock::new(),
         })
     }
 
@@ -85,5 +88,34 @@ impl ZooReader {
         }
         self.mmap.advise_range(advice, offset as usize, len)?;
         Ok(())
+    }
+
+    pub fn has_flat_index(&self) -> bool {
+        self.header.has_flat_index()
+    }
+
+    pub fn flat_index(&self) -> Option<&FlatIndex> {
+        let index = self.flat_index.get_or_init(|| {
+            let offset = self.header.flat_index_offset;
+            if offset == 0 {
+                return None;
+            }
+
+            let end = self.footer_offset as usize;
+            let start = offset as usize;
+
+            if start >= end {
+                return None;
+            }
+
+            let index_bytes = &self.mmap[start..end];
+            FlatIndex::from_bytes(index_bytes).ok()
+        });
+
+        index.as_ref()
+    }
+
+    pub fn flat_index_len(&self) -> Option<u64> {
+        self.flat_index().map(|idx| idx.len())
     }
 }

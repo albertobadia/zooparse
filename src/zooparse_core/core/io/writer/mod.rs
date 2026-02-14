@@ -6,7 +6,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use crate::core::constants::{FOOTER_SIZE, HEADER_SIZE, MAX_BUFFER_SIZE};
 use crate::core::error::{Result, ZooError};
 use crate::core::io::TinyCache;
-use crate::core::types::{FileFooter, FileHeader, ZooType};
+use crate::core::types::{FileFooter, FileHeader, FlatIndex, ZooType};
 
 pub(crate) mod complex;
 pub(crate) mod primitives;
@@ -18,6 +18,7 @@ pub struct ZooWriter {
     pub(crate) previous_footer_offset: u64,
     pub(crate) transaction_id: u64,
     pub(crate) string_cache: TinyCache<String, u64, 1024>,
+    pub(crate) flat_index_offset: u64,
 }
 
 impl ZooWriter {
@@ -45,6 +46,7 @@ impl ZooWriter {
             previous_footer_offset: 0,
             transaction_id: 0,
             string_cache: TinyCache::new(),
+            flat_index_offset: 0,
         };
 
         writer.file.write_all(&header_bytes)?;
@@ -79,6 +81,7 @@ impl ZooWriter {
             previous_footer_offset: footer_offset,
             transaction_id,
             string_cache: TinyCache::new(),
+            flat_index_offset: 0,
         })
     }
 
@@ -119,7 +122,42 @@ impl ZooWriter {
         self.transaction_id = new_transaction_id;
         self.buffer.clear();
 
+        if self.flat_index_offset > 0 {
+            self.update_header_flat_index()?;
+        }
+
         Ok(new_transaction_id)
+    }
+
+    pub fn write_flat_index(&mut self, offsets: &[u64]) -> Result<u64> {
+        let index = FlatIndex::new(offsets.to_vec());
+        let bytes = index.to_bytes();
+
+        self.write_padding();
+        let offset = self.current_offset(); // Save offset before flush
+        self.buffer.extend_from_slice(&bytes);
+        self.flush()?; // Ensure index is written before footer
+        self.flat_index_offset = offset;
+        Ok(offset)
+    }
+
+    fn update_header_flat_index(&mut self) -> Result<()> {
+        if self.flat_index_offset == 0 {
+            return Ok(());
+        }
+
+        self.file.seek(SeekFrom::Start(0))?;
+        let mut header_bytes = [0u8; HEADER_SIZE];
+        std::io::Read::read_exact(&mut self.file, &mut header_bytes)?;
+
+        let mut header = FileHeader::from_bytes(&header_bytes)?;
+        header.flat_index_offset = self.flat_index_offset;
+        let updated_bytes = header.to_bytes();
+
+        self.file.seek(SeekFrom::Start(0))?;
+        self.file.write_all(&updated_bytes)?;
+        self.file.sync_all()?;
+        Ok(())
     }
 
     pub(crate) fn prepare_tagged_write(&mut self, tag: ZooType, padding: usize) -> u64 {

@@ -5,7 +5,7 @@ edition = "2024"
 
 [lib]
 name = "zooparse_rust_core"
-path = "src/zooparse_core/src/lib.rs"
+path = "src/zooparse_core/lib.rs"
 crate-type = ["cdylib", "rlib"]
 
 [dependencies]

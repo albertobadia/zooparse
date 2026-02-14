@@ -40,6 +40,24 @@ impl<'a> ValueRef<'a> {
     }
 
     pub fn biglist_get(&self, index: u64) -> Result<ValueRef<'a>> {
+        let (_, _, length, _) = self.biglist_meta()?;
+        if index >= length {
+            return Err(ZooError::OutOfBounds(index as usize, length as usize));
+        }
+
+        // Only use flat index for the root BigList (offset matches root_offset)
+        let root_offset = self.reader.footer().root_offset;
+        if self.offset == root_offset
+            && let Some(flat_index) = self.reader.flat_index()
+            && let Some(offset) = flat_index.get(index)
+        {
+            return Ok(ValueRef::new(self.reader, offset));
+        }
+
+        self.biglist_get_via_tree(index)
+    }
+
+    fn biglist_get_via_tree(&self, index: u64) -> Result<ValueRef<'a>> {
         let (page_size, height, length, tree_root_off) = self.biglist_meta()?;
         if index >= length {
             return Err(ZooError::OutOfBounds(index as usize, length as usize));

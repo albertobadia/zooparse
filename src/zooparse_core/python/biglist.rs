@@ -67,6 +67,28 @@ impl PyBigList {
         Ok(builder.finish(inner_writer)?)
     }
 
+    fn finish_with_flat_index(&mut self, writer: Py<PyAny>, py: Python<'_>) -> PyResult<u64> {
+        let builder = self
+            .inner
+            .take()
+            .ok_or_else(|| PyRuntimeError::new_err("BigList already finished"))?;
+
+        let mut writer_ref: PyRefMut<'_, PyZooWriter> = writer.extract(py)?;
+
+        let inner_writer = writer_ref
+            .inner
+            .as_mut()
+            .ok_or_else(|| PyRuntimeError::new_err("Writer closed"))?;
+
+        let (biglist_offset, item_offsets) = builder.finish_with_flat_index(inner_writer)?;
+
+        if !item_offsets.is_empty() {
+            inner_writer.write_flat_index(&item_offsets)?;
+        }
+
+        Ok(biglist_offset)
+    }
+
     #[getter]
     fn length(&self) -> PyResult<u64> {
         let builder = self
